@@ -33,7 +33,7 @@ describe('annals (#7): plain files, no index, two spaces over the same documents
     expect(app.collection.records.map((r) => r.id)).toEqual(['d1', 'd2', 'd3']);
     expect(app.spaces.tags!.profile).toBe('flatTags');
     // the order within a group survives: d2 is before d1 in `morning`
-    const morning = groups.space.edges.filter((e) => e.parent === 'morning').sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const morning = groups.space.edges.filter((e) => e.parent === 'morning').sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
     expect(morning.map((e) => e.child)).toEqual(['d2', 'd1']);
     // the facets the default view needs are there: tags (groups) and the untagged docs for the triage view
     const tagged = new Set(meta.space.edges.map((e) => e.child));

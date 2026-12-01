@@ -215,7 +215,7 @@ describe('profiles: the names are the zodal-groups ones, and the suggestion is t
   });
 
   it('an unknown profile name is refused, listing the known ones', async () => {
-    await expect(polytag({ data: { text: CSV }, spaces: { groups: { profile: 'flattags' } } })).rejects.toThrow(/flatTags/);
+    await expect(polytag({ data: { text: CSV }, spaces: { groups: { profile: 'flattags' as never } } })).rejects.toThrow(/flatTags/);
   });
 
   it('an override the data violates is kept and reported as a diagnostic', async () => {
