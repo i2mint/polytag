@@ -90,6 +90,8 @@ export interface PolytagConfig {
 export interface PolytagSpace {
   readonly snapshot: SpaceSnapshot;
   readonly profile: SpaceProfile;
+  /** The caller named this profile (it is enforced when mounted); a suggested one is only a guess and is not. */
+  readonly declared?: boolean;
 }
 
 /** What `app.mount` returns: the model behind the drawing, the data as it is now, and how to stop. */
@@ -247,7 +249,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         diagnostics.push({ severity: 'warning', code: 'shape', message: `space '${name}' is declared ${profile}, but ${why}` });
       }
     }
-    Object.defineProperty(spaces, name, { value: { snapshot, profile }, enumerable: true, writable: true, configurable: true });
+    Object.defineProperty(spaces, name, { value: { snapshot, profile, declared: Boolean(wanted && wanted !== 'auto') }, enumerable: true, writable: true, configurable: true });
   }
 
   const primary = spaces.groups ?? spaces[names[0]!];
@@ -273,7 +275,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       const space = mountOptions.space ?? (spaces.groups ? 'groups' : names[0]);
       const entry = space !== undefined ? spaces[space] : undefined;
       if (!entry) throw new Error(`space ${JSON.stringify(mountOptions.space ?? '')} is not in the data; the data has: ${names.join(', ') || '(none)'}`);
-      const port = collectionPortOf(collection, { space, profile: entry.profile });
+      const port = collectionPortOf(collection, { space, ...(entry.declared ? { profile: entry.profile } : {}) });
       const model = createViewModel(port, view);
       let shell;
       try {

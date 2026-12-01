@@ -141,3 +141,129 @@ describe('app.mount(el): the one call, drawn', () => {
     expect(() => app.mount(el(), { space: 'nope' })).toThrow(/groups/);
   });
 });
+
+// ---- findings of the independent review
+
+const lens = { shell: 'single', layout: { kind: 'table' }, interaction: { tagCommit: 'immediate', dragDefault: 'add', selectionAcrossFilter: 'keep-visible' } } as never;
+
+describe('seed port, review fixes', () => {
+  it('redo of tag-new re-tags (the redo parts are applied in order)', () => {
+    const p = make();
+    const m = createViewModel(p, lens);
+    m.dispatch('select', { ids: ['c'] });
+    const r = m.dispatch('tag-new', { name: 'Weeknight' });
+    const u = m.dispatch('revert', { inverse: r.inverse });
+    m.dispatch('revert', { inverse: u.inverse });
+    expect(chips(p, 'c')).toContain('weeknight');
+  });
+
+  it('an inverse is an opaque token this port issued: forged, foreign, null and edited ones are refused', () => {
+    const p = make();
+    const other = make();
+    const r = p.untag(['a'], 'x');
+    expect(Object.keys(r.inverse as object)).toEqual([]);
+    expect(p.revert({ records: [], spaces: {} }).ok).toBe(false);
+    expect(p.revert(other.createGroup('k').inverse).ok).toBe(false);
+    expect(p.revert(null).ok).toBe(false);
+    expect(p.list()).toHaveLength(3);
+    expect(p.revert(r.inverse).ok).toBe(true);
+    expect(chips(p, 'a')).toEqual(['todo', 'x']);
+  });
+
+  it('a single undo can be redone', () => {
+    const p = make();
+    const r = p.untag(['a'], 'x');
+    const u = p.revert(r.inverse);
+    expect(u.inverse).toBeDefined();
+    p.revert(u.inverse);
+    expect(chips(p, 'a')).toEqual(['todo']);
+  });
+
+  it('reads are indexed: 5000 records and 20000 edges read in a fraction of a second', () => {
+    const records = Array.from({ length: 5000 }, (_, i) => ({ id: `r${i}` }));
+    const groups = Array.from({ length: 200 }, (_, i) => ({ id: `g${i}` }));
+    const edges = records.flatMap((r, i) => [0, 1, 2, 3].map((k) => edge(i * 4 + k, `g${(i * 7 + k * 13) % 200}`, r.id)));
+    const p = collectionPortOf({ records, spaces: { groups: { nodes: [...groups, ...records], edges } } });
+    const m = createViewModel(p, lens);
+    const t = performance.now();
+    m.items();
+    m.scopes();
+    expect(performance.now() - t).toBeLessThan(500);
+  });
+
+  it('a declared profile is enforced; a guessed one is not; an unknown name is an error', async () => {
+    const yaml = '- id: a\n  children: [{id: x, children: [{id: p}, {id: q}]}, {id: y}]\n';
+    const guessed = await polytag({ data: { text: yaml, format: 'yaml', grammar: 'nested' } });
+    const host = document.createElement('div');
+    const m = guessed.mount(host);
+    expect(m.port.tag(['p'], 'a').ok).toBe(true);
+    const declared = await polytag({ data: { text: yaml, format: 'yaml', grammar: 'nested' }, spaces: { groups: { profile: 'filesystem' } } });
+    expect(declared.mount(document.createElement('div')).port.tag(['p'], 'a').ok).toBe(false);
+    expect(() => make(structuredClone(STATUS), 'nope')).toThrow(/profiles are/);
+  });
+
+  it('createGroup refuses a blank name and does not collide with a record; reuse is by id, with trimming', () => {
+    const p = make();
+    expect(p.createGroup('  ').ok).toBe(false);
+    const g = p.createGroup('A');
+    expect(g.created).not.toBe('a');
+    expect(p.tag(['b'], g.created!).ok).toBe(true);
+    expect(p.createGroup(' Weeknight ').created).toBe('weeknight');
+    p.createGroup('weeknight');
+    expect(p.toSeed().spaces.groups!.nodes.filter((n) => n.id === 'weeknight')).toHaveLength(1);
+  });
+
+  it('createItem applies the same limits as tag, and says what it dropped', () => {
+    const p = make(structuredClone(STATUS), 'filesystem');
+    const r = p.createItem({ label: 'E' } as never, { groups: ['nope', 'todo', 'done', 'x'] });
+    expect(r.ok).toBe(false);
+    expect(r.created).toBeDefined();
+    expect(chips(p, r.created!)).toEqual(['todo']);
+    expect(r.failed.map((f) => f.message).join(' ')).toMatch(/nope/);
+  });
+
+  it('a group in two families is held to both; the family root is not a tag; a limit below 1 is an error', () => {
+    const seed: CollectionSeed = {
+      records: [{ id: 'i' }],
+      spaces: { groups: { nodes: [{ id: 'f1', family: { maxPerItem: 1 } }, { id: 'f2', family: { maxPerItem: 1 } }, { id: 'g' }, { id: 'h' }, { id: 'i' }], edges: [edge(0, 'f1', 'g'), edge(1, 'f2', 'g'), edge(2, 'f2', 'h'), edge(3, 'h', 'i')] } },
+    };
+    const p = collectionPortOf(seed);
+    expect(p.tag(['i'], 'g').ok).toBe(false);
+    expect(make().tag(['c'], 'status').ok).toBe(false);
+    expect(() => collectionPortOf({ records: [], spaces: { groups: { nodes: [{ id: 's', family: { maxPerItem: 0 } }], edges: [] } } })).toThrow(/maxPerItem/);
+  });
+
+  it('only records are tagged, deleted or reported as deleted; a group is not an item', () => {
+    const p = make();
+    expect(p.tag(['zzz'], 'x').ok).toBe(false);
+    expect(p.tag(['status'], 'todo').ok).toBe(false);
+    expect(p.tag(['x'], 'x').ok).toBe(false);
+    expect(p.deleteItems(['zzz'])).toMatchObject({ succeeded: [], inverse: undefined });
+    p.deleteItems(['x']);
+    expect(p.groups().some((g) => g.id === 'x')).toBe(true);
+  });
+
+  it('the small things: no inverse when nothing changed, copies out, default space, other spaces\' ids, payload errors name the record', () => {
+    const p = make();
+    expect(p.untag(['c'], 'x').inverse).toBeUndefined();
+    expect(p.tag(['c'], 'nope').ok).toBe(false);
+    const s = p.toSeed();
+    (s.records as { id: string }[]).push({ id: 'z' });
+    (p.list() as unknown as { id: string }[]).push({ id: 'y' });
+    expect(p.toSeed().records).toHaveLength(3);
+    const two: CollectionSeed = { records: [{ id: 'r' }], spaces: { links: { nodes: [{ id: 'l' }, { id: 'r' }], edges: [edge(0, 'l', 'r')] }, groups: { nodes: [{ id: 'g' }, { id: 'r' }], edges: [edge(0, 'g', 'r')] } } };
+    expect(chips(collectionPortOf(two), 'r')).toEqual(['g']);
+    const withItem: CollectionSeed = { records: [{ id: 'r' }], spaces: { groups: { nodes: [{ id: 'g' }, { id: 'r' }], edges: [] }, other: { nodes: [{ id: 'item-1' }], edges: [] } } };
+    const q = collectionPortOf(withItem);
+    expect(q.createItem({} as never, { groups: [] }).created).not.toBe('item-1');
+    expect(() => collectionPortOf({ records: [{ id: 'bad', payload: () => 1 }], spaces: { groups: { nodes: [], edges: [] } } })).toThrow(/bad/);
+  });
+
+  it('a timeline reads its dates from the payload of a record, through the port\'s fieldOf', async () => {
+    const seed = toCollectionSeed(await readText('[{"id":"a","when":"2020","tags":["x"]},{"id":"b","when":"2019","tags":[]}]', { format: 'json', grammar: 'tags-array' }));
+    const p = collectionPortOf(seed);
+    expect(p.fieldOf!(p.list()[0]!, 'when')).toBe('2020');
+    const model = createViewModel(p, { shell: 'single', layout: { kind: 'timeline', startField: 'when' }, interaction: { tagCommit: 'immediate', dragDefault: 'add', selectionAcrossFilter: 'keep-visible' } } as never);
+    expect(model.timeline().entries.map((e) => e.id)).toEqual(['a', 'b']);
+  });
+});
