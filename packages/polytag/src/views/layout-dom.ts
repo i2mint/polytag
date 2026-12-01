@@ -113,15 +113,17 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     const kind = model.view.layout.kind;
     const layout = kind === 'table' || kind === 'cards' || kind === 'board' || kind === 'triage' ? kind : 'list';
     root.setAttribute('data-layout', layout);
-    bar.hidden = layout === 'triage'; // one item at a time: no select-all, no new-item box
+    bar.hidden = layout === 'triage'; // one item at a time: no select-all, no new-item box (Undo is on the card)
 
     // live region: text only when it changes
-    if (live.textContent !== selection.liveText) live.textContent = selection.liveText;
+    const triageNow = layout === 'triage' ? model.triage() : undefined;
+    const liveText = triageNow ? (triageNow.current ? `${triageNow.current.label}. ${triageNow.done} done, ${triageNow.remaining} left` : 'All filed. Nothing left to triage.') : selection.liveText;
+    if (live.textContent !== liveText) live.textContent = liveText;
     header.checked = selection.header === 'all';
     header.indeterminate = selection.header === 'some';
 
     // command buttons, rebuilt only when what they say or allow changes (the title box persists)
-    const commands = model.commands().filter((c) => (LAYOUT_COMMANDS as readonly string[]).includes(c.id));
+    const commands = layout === 'triage' ? [] : model.commands().filter((c) => (LAYOUT_COMMANDS as readonly string[]).includes(c.id)); // triage keeps its commands on the card
     const sig = JSON.stringify([commands.map((c) => [c.id, c.label, c.enabled, c.reason ?? '']), rows.length]);
     const focused = doc.activeElement;
     const focusedCommand = focused && buttons.contains(focused) ? focused.getAttribute('data-command') : null;
@@ -148,7 +150,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
 
     // rows: rebuilt only when the items, their chips, the layout or the order change
     const tri = layout === 'triage' ? model.triage() : undefined;
-    const key = `${layout}|${tri ? `${tri.current?.id ?? ''}|${tri.remaining}|${tri.done}` : ''}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
+    const key = `${layout}|${tri ? `${tri.current?.id ?? ''}\u0000${tri.current?.label ?? ''}|${tri.remaining}|${tri.done}|${model.commands().find((c) => c.id === 'revert')?.enabled}` : ''}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
     const active = doc.activeElement;
     const focusAttr = active && content.contains(active) ? (['data-triage-assign', 'data-triage-skip', 'data-move-to'] as const).map((a) => [a, active.getAttribute(a)] as const).find(([, v]) => v !== null) : undefined;
     const focusId = active && content.contains(active) ? active.getAttribute('data-row-select') : null;
@@ -158,13 +160,21 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     if (key !== structure) {
       structure = key;
       if (tri) {
-        if (!tri.current) content.replaceChildren(make('p', { 'data-empty': '' }, 'All filed. Nothing left to triage.'));
+        if (!tri.current) content.replaceChildren(make('p', { 'data-empty': '', tabindex: '-1' }, 'All filed. Nothing left to triage.'));
         else {
-          const card = make('article', { 'data-triage-current': '', 'data-id': tri.current.id });
+          const card = make('article', { 'data-triage-current': '', 'data-id': tri.current.id, tabindex: '-1' });
           card.append(make('h3', { 'data-title': '' }, tri.current.label));
           const tags = make('div', { role: 'group', 'aria-label': 'File under' });
-          model.groups().filter((g) => !g.smart).slice(0, 9).forEach((g, i) => tags.append(make('button', { type: 'button', 'data-triage-assign': g.id, 'aria-keyshortcuts': String(i + 1) }, `${i + 1} ${g.label ?? g.id}`)));
-          card.append(tags, make('button', { type: 'button', 'data-triage-skip': '', 'aria-keyshortcuts': 's' }, 'Skip (s)'), make('p', { 'data-triage-progress': '' }, `${tri.done} done, ${tri.remaining} left`));
+          model.groups().filter((g) => !g.smart).forEach((g, i) => tags.append(make('button', { type: 'button', 'data-triage-assign': g.id, ...(i < 9 ? { 'aria-keyshortcuts': String(i + 1) } : {}) }, i < 9 ? `${i + 1} ${g.label ?? g.id}` : (g.label ?? g.id))));
+          const skipCmd = model.commands().find((c) => c.id === 'triage-skip')!;
+          const skip = make('button', { type: 'button', 'data-triage-skip': '', 'aria-keyshortcuts': 's ArrowRight' }, 'Skip (s)');
+          skip.disabled = !skipCmd.enabled;
+          if (!skipCmd.enabled && skipCmd.reason) skip.title = skipCmd.reason;
+          const revertCmd = model.commands().find((c) => c.id === 'revert')!;
+          const undo = make('button', { type: 'button', 'data-command': 'revert', 'aria-keyshortcuts': 'Control+Z Meta+Z' }, 'Undo');
+          undo.disabled = !revertCmd.enabled;
+          if (!revertCmd.enabled && revertCmd.reason) undo.title = revertCmd.reason;
+          card.append(tags, skip, undo, make('p', { 'data-triage-progress': '' }, `${tri.done} done, ${tri.remaining} left`));
           content.replaceChildren(card);
         }
       } else if (rows.length === 0) {
@@ -243,6 +253,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
       const [attr, value] = focusAttr;
       const again = [...content.querySelectorAll<HTMLElement>(`[${attr}]`)].find((n) => n.getAttribute(attr) === value) ?? content.querySelector<HTMLElement>('[data-triage-assign], [data-triage-skip]');
       if (again && !(again as HTMLButtonElement).disabled) again.focus();
+      else content.querySelector<HTMLElement>('[data-triage-current], [data-empty]')?.focus();
     }
     // focus: the same control if it is still there and enabled, else its neighbour
     if (focusId !== null && doc.activeElement !== focusTarget) {
@@ -326,7 +337,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     if (model.view.layout.kind === 'triage' && !inText && !mod && !e.altKey) {
       const digit = /^[1-9]$/.test(e.key) ? Number(e.key) - 1 : -1;
       const choices = model.groups().filter((g) => !g.smart).slice(0, 9);
-      if (digit >= 0 && choices[digit]) {
+      if (digit >= 0 && choices[digit] && enabled('triage-assign')) {
         e.preventDefault();
         model.dispatch('triage-assign', { group: choices[digit]!.id });
       } else if (e.key === 's' || e.key === 'ArrowRight') {
