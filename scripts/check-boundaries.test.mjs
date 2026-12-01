@@ -257,6 +257,9 @@ describe('check-boundaries, whole package (subpaths.json + exports)', () => {
 
   // i2mint/polytag#26: the guarded test run reads each tag-agnostic subpath's `tests`.
   const LISTING_ERRORS = [
+    'tests/dom-unguarded-noheader.test.ts is in unguardedTests but is not a DOM test (no "// @vitest-' + 'environment jsdom" header): only a DOM test may skip the runtime guard', // (split: vitest reads the marker anywhere in a test file)
+    'subpaths.json lists tests/dom-unguarded-missing.test.ts in unguardedTests, but it does not exist',
+    'subpaths.json lists tests/dom-unguarded-wrong.test.ts as tag-agnostic, but it reaches tag-aware code',
     'subpaths.json lists tests/listed-imports-groups.test.ts as tag-agnostic, but it reaches tag-aware code',
     'tests/unlisted-by-name.test.ts tests only tag-agnostic code, but no tag-agnostic subpath lists it in subpaths.json "tests" (the guarded run would skip it)',
     'tests/unlisted.test.ts tests only tag-agnostic code, but no tag-agnostic subpath lists it in subpaths.json "tests" (the guarded run would skip it)',

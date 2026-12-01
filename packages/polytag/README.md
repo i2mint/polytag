@@ -33,4 +33,6 @@ app.toCode();                                        // the call that reproduces
 
 `polytag()` rejects, with the diagnostics, when the data does not read. The backend is a descriptor checked for shape (`bifurcated` needs `metadata` and `content`) and passed through: the backend catalog is not built yet. The profile inference is a stand-in until zodal-groups publishes its own.
 
+The `timeline` view has a renderer in `polytag/views` (framework-free DOM, tag-agnostic): `timelineModel(items, { startField, endField?, laneOf? })` places items on the axis (times are intervals with a precision: `2019`, `2019-05`, `around 2019`, `after <id>`; what cannot be placed goes to `undated` with the reason), and `renderTimeline(el, items, { startField, labelField, onSelect })` draws a newest-first list grouped by year, with group filter chips, an undated section and an approximate marker (`layout: 'lanes'` draws one lane per group).
+
 Grammars: `nested`, `tags-array`, `tag-paths`, `members-map`, `edge-rows`, `delimited`, `one-hot`, `node-link`. Reading never throws on bad data (problems are `diagnostics`); the loss report lists every dropped id before anything is written.
