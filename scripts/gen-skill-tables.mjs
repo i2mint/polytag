@@ -104,12 +104,28 @@ export async function renderTables() {
       yn(p.ordered),
     ]);
 
+  // the view menu: what each default view is for, what it needs from the collection, what it draws
+  const views = await load('dist/views.js');
+  const backends = await load('dist/backends.js');
+  const RICH = { roles: { title: 'title', cover: 'cover', date: 'date', start: 'date', end: 'end' }, families: [{ name: 'status', exclusive: true }], maxGroupsPerItem: null };
+  const viewRows = views.defaultViewMenu().list().map((v) => {
+    const needs = v.gaps({}).filter((g) => g.blocking).map((g) => g.code);
+    const cfg = v.config(RICH);
+    return [`\`${v.id}\``, v.label, v.repairs || 'the default', needs.length ? list(needs) : 'nothing', `\`${cfg.shell}\` / \`${cfg.layout.kind}\``];
+  });
+  const backendRows = backends
+    .defaultBackends()
+    .list()
+    .map((b) => [`\`${b.name}\``, b.label, list(b.runtimes), b.fields.length ? b.fields.map((f) => `\`${f.name}\`${f.required ? '*' : ''}${f.secret ? ' (secret)' : ''}`).join(', ') : '—']);
+
   return {
     formats: table(['format', 'name', 'extensions', 'reads as', 'import default', 'export default'], formatRows),
     grammars: table(
       ['grammar', 'what it is', 'formats', 'item in several groups', 'nested groups', 'group in several groups', 'group metadata', 'typed edges'],
       grammarRows,
     ),
+    views: table(['view', 'name', 'it repairs', 'needs from the collection', 'shell / layout'], viewRows),
+    backends: table(['backend', 'name', 'runtimes', 'options (* required)'], backendRows),
     profiles: table(['profile', 'for', 'parents per item', 'parents per group', 'group depth', 'groups in groups', 'items in groups', 'ordered'], profileRows),
   };
 }

@@ -82,15 +82,41 @@ The profile is the rule set over the one model. Pick the most restrictive that f
 
 ### 4. Which backend?
 
-polytag's own backend menu is not built yet ([i2mint/polytag#2](https://github.com/i2mint/polytag/issues/2)). Today, compose it:
+`polytag/backends` has a catalog of **document stores**: where the collection's one JSON document lives (`load` / `save`). `listBackends(catalog, env)` says which the environment can run; `createBackend(catalog, name, options, env)` validates the options and names every problem. The environment (`storage`, `fetch`) is passed in, never reached for as a global. Credentials go in `headers` (marked secret), never in the `url`; the exported code carries them as `process.env` references.
 
-- **Item records**: any zodal `DataProvider`: `createInMemoryProvider` (`@zodal/store`), `@zodal/store-localstorage`, `@zodal/store-fs`, `@zodal/store-http`, `@zodal/store-s3`, `@zodal/store-supabase`.
-- **Memberships**: embedded (a `string[]` of group ids on each record; flat tags and labels over any provider) or a `GroupStore` (`createMemoryGroupStore` in `@zodal/groups-core`, `@zodal/groups-store-fs` for a JSON sidecar file) when groups nest, edges carry kinds, labels or order, or groups need their own names.
-- **One object over both**: `defineTaggedCollection({ provider, spaces })` from `@zodal/groups-collection` gives `create`, `tag` / `untag` / `bulkTag`, `renameGroup`, `mergeGroups`, `deleteItem` / `deleteGroup` and `removeFromGroup`, each returning the inverse that undoes it. `toCollectionSeed(read)` turns a polytag read into its records and named spaces.
+<!-- BEGIN generated:backends -->
+| backend | name | runtimes | options (* required) |
+|---|---|---|---|
+| `inMemory` | In memory (lost on reload) | `any` | — |
+| `localStorage` | Browser storage (localStorage) | `browser` | `storageKey`* |
+| `http` | Web address (GET and PUT one JSON document) | `any` | `url`* (secret), `headers` (secret), `maxBytes`, `timeoutMs` |
+<!-- END generated:backends -->
+
+`polytag({ backend: { name, options } })` takes one of these (`bifurcated` takes `metadata` and `content`; only the metadata backend holds the document today), and `app.open(el)` loads from it and saves after each change to the data: a document that is not a collection is reported and the view opens read-only (it never overwrites what it cannot read), and a change made elsewhere is a conflict, not a silent overwrite. Records in a store you already have (a database, an API) are not a document: read them into a seed (`toCollectionSeed`) and use `collectionPortOf(seed)`, or implement the small `CollectionPort` of `polytag/views` over them.
+
+For finer storage (item records in any zodal `DataProvider`, memberships as a `GroupStore`), compose it yourself: `defineTaggedCollection({ provider, spaces })` from `@zodal/groups-collection` gives `create`, `tag` / `untag` / `bulkTag`, `renameGroup`, `mergeGroups`, `deleteItem` / `deleteGroup` and `removeFromGroup`, each returning the inverse.
 
 ### 5. Which view?
 
-polytag's ranked view menu is not built yet ([i2mint/polytag#3](https://github.com/i2mint/polytag/issues/3)). Today, the views are zodal-groups projections drawn by a renderer:
+The view menu is `polytag/views`: `availableViews(defaultViewMenu(), capabilities)` ranks the views for a collection and greys out the ones it cannot support, with the reason; `capabilitiesOf(spaces, { profile, roles })` derives the capabilities (families, the cap on groups per item) and `polytag()` does it for you.
+
+<!-- BEGIN generated:views -->
+| view | name | it repairs | needs from the collection | shell / layout |
+|---|---|---|---|---|
+| `three-pane` | Three-pane: groups, table, inspector | the default | nothing | `three-pane` / `table` |
+| `file-manager` | Two-pane file manager: group sidebar and list | Lower learning cost: the folder model, with no inspector to learn. | nothing | `two-pane` / `list` |
+| `gallery` | Gallery: sidebar and cards with tag chips | Items recognised by their image, not their title. | nothing | `two-pane` / `cards` |
+| `faceted` | Faceted browse: facet panel and results | Large collections with many families: narrow by several at once. | nothing | `three-pane` / `table` |
+| `triage` | Triage: the untagged items, one at a time | Items that arrive faster than they are filed are never lost among the filed ones. | nothing | `three-pane` / `triage` |
+| `board` | Board by family | Lifecycle at a glance: one column per tag of a family, drag to change it. | `needs-family` | `two-pane` / `board` |
+| `miller` | Miller columns: three-pane with a column navigator | Deep or polyhierarchical taxonomies: every path stays visible. | nothing | `three-pane` / `table` |
+| `calendar` | Calendar | Dated records placed in time. | `needs-date-role` | `two-pane` / `calendar` |
+| `timeline` | Timeline | Records with a duration, placed in time. | `needs-start-role` | `two-pane` / `timeline` |
+<!-- END generated:views -->
+
+Draw one with `app.mount(el)` (in memory) or `await app.open(el)` (over the backend): `renderShell` composes a filter box, a navigator over the scopes (All, Unfiled, each group, with counts), the layout (table, list, cards, board with move-to-column, timeline, one-at-a-time triage; the calendar is in the menu but is drawn as a list until its renderer lands) and an inspector with the tag buttons (`aria-pressed` mixed for some of the selection) and a new-tag box. Everything a user does is a **command** (`model.commands()`, `model.dispatch(id, args)`), with a reason when it is disabled; undo takes back the last change. To draw it yourself, run `createViewModel(port, lens)` and render `model.items()`, or use `renderLayout` / `renderShell` / `renderTimeline` directly. The 12-point contract every view meets is one parametrised test (`tests/contract/view-contract.ts`).
+
+The group projections of zodal-groups remain the way to draw a group space on its own:
 
 | the user says | view | from |
 |---|---|---|
@@ -101,7 +127,7 @@ polytag's ranked view menu is not built yet ([i2mint/polytag#3](https://github.c
 | "where is this item?" | breadcrumbs plus "also in" | `renderBreadcrumbs`, `otherLocations` |
 | "a table of the items" | zodal's collection UI, with a tags column | the `zodal-collection-ui` skill |
 
-React and shadcn renderers for the group views are not shipped yet; use the vanilla ones in a ref, or the headless projections directly.
+React and shadcn renderers are not shipped; the renderers above are framework-free DOM.
 
 ## Rules that save a rewrite
 
