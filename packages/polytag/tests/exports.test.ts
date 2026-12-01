@@ -21,9 +21,9 @@ const EXPECTED: Record<string, string[]> = {
     'edgeHash', 'edgeIdMinter', 'edgeRows', 'edgeRowsParams', 'emptySpace', 'exceedsBytes', 'exportChoices',
     'featuresOf', 'findCycles', 'formatDiagnostic', 'formattingLosses', 'fromCollectionSeed', 'grammarCodec',
     'isCompatible', 'limitValues', 'lossReport', 'membersMap', 'membersMapParams', 'nested', 'nestedParams',
-    'noDetection', 'nodeHash', 'nodeLink', 'nodeLinkParams', 'oneHot', 'oneHotParams', 'planImport',
+    'noDetection', 'nodeHash', 'nodeLink', 'nodeLinkParams', 'oneHot', 'oneHotParams', 'planImport', 'polytag',
     'positionalOrders', 'previewOf', 'readText', 'reduce', 'roundTrip', 'sameValue', 'scopeSpace',
-    'snapshotOf', 'stableStringify', 'tagPaths', 'tagPathsParams', 'tagsArray', 'tagsArrayParams',
+    'snapshotOf', 'stableStringify', 'suggestProfile', 'tagPaths', 'tagPathsParams', 'tagsArray', 'tagsArrayParams',
     'textCodec', 'toCollectionSeed', 'writeText',
   ],
   './formats': [

@@ -1,0 +1,100 @@
+/**
+ * The acceptance cases of the consumers (i2mint/polytag#7 annals, #8 citeget), as tests of
+ * what polytag can do today: read their on-disk layouts into records and named spaces, put
+ * them through the one call, and write them back with a loss report. What needs the
+ * commands and backends that are not built yet (zodal-groups' commands, the backend
+ * catalog) is `it.todo`, so the gap shows in the run.
+ */
+import { describe, expect, it } from 'vitest';
+import { polytag, readText, roundTrip, toCollectionSeed } from '../src/index.js';
+
+// ---- annals: docs/<id>/meta.json (tags) and groups/<gid>.json (an ordered docs list) ----
+
+const ANNALS_META = JSON.stringify([
+  { id: 'd1', tags: ['review', 'rust'], source: 'agent-a', kind: 'report', excerpt: 'A.' },
+  { id: 'd2', tags: ['review'], source: 'agent-b', kind: 'note', excerpt: 'B.' },
+  { id: 'd3', tags: [], source: 'agent-a', kind: 'note', excerpt: 'C.' },
+]);
+// one group file each, merged by the caller into the members map the grammar reads: the docs list is the order
+const ANNALS_GROUPS = JSON.stringify({ morning: ['d2', 'd1'], later: ['d1'] });
+
+describe('annals (#7): plain files, no index, two spaces over the same documents', () => {
+  it('reads the meta files as the tags space and the group files as an ordered groups space', async () => {
+    const meta = await readText(ANNALS_META, { filename: 'meta.json', format: 'json', grammar: 'tags-array' });
+    const groups = await readText(ANNALS_GROUPS, { filename: 'groups.json', format: 'json', grammar: 'members-map' });
+    expect(meta.ok && groups.ok).toBe(true);
+    const seed = toCollectionSeed(meta, { primary: 'tags' });
+    const app = await polytag({
+      data: { seed: { records: seed.records, spaces: { tags: seed.spaces.tags!, groups: groups.space } } },
+      spaces: { tags: { profile: 'flatTags' }, groups: { profile: 'polyhierarchy' } },
+      backend: { name: 'bifurcated', options: { metadata: { name: 'http' }, content: { name: 'http' } } },
+      view: 'three-pane',
+    });
+    expect(app.collection.records.map((r) => r.id)).toEqual(['d1', 'd2', 'd3']);
+    expect(app.spaces.tags!.profile).toBe('flatTags');
+    // the order within a group survives: d2 is before d1 in `morning`
+    const morning = groups.space.edges.filter((e) => e.parent === 'morning').sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+    expect(morning.map((e) => e.child)).toEqual(['d2', 'd1']);
+    // the facets the default view needs are there: tags (groups) and the untagged docs for the triage view
+    const tagged = new Set(meta.space.edges.map((e) => e.child));
+    expect(['d1', 'd2', 'd3'].filter((id) => !tagged.has(id))).toEqual(['d3']);
+  });
+
+  it('writes the tags back to meta.json with nothing lost and the same ids', async () => {
+    const meta = await readText(ANNALS_META, { filename: 'meta.json', format: 'json', grammar: 'tags-array' });
+    const trip = await roundTrip(meta.space, { format: 'json', grammar: 'tags-array' });
+    expect(trip.ok).toBe(true);
+    expect(trip.loss.losses.filter((l) => l.severity !== 'encode')).toEqual([]);
+  });
+
+  it('writes the ordered groups back to the members map in the same order', async () => {
+    const groups = await readText(ANNALS_GROUPS, { filename: 'groups.json', format: 'json', grammar: 'members-map' });
+    const trip = await roundTrip(groups.space, { format: 'json', grammar: 'members-map' });
+    expect(trip.ok).toBe(true);
+    expect(JSON.parse(trip.text)).toEqual(JSON.parse(ANNALS_GROUPS));
+  });
+
+  it.todo('operations: tag, untag, rename and merge after publish; add to several groups; reorder; move to bin; undo (zodal-groups commands, #4 revision)');
+});
+
+// ---- citeget: a flat pool of references, topics and source documents, sidecars beside the PDFs ----
+
+const CITEGET_POOL = JSON.stringify([
+  { id: 'smith2019', title: 'On X', year: 2019, status: 'ok', topics: ['ml', 'nlp'], sources: ['reports/a'] },
+  { id: 'lee2021', title: 'On Y', year: 2021, status: 'missed', topics: ['ml'], sources: ['reports/a', 'reports/b'] },
+]);
+
+describe('citeget (#8): one pool, many topics and source documents', () => {
+  it('a reference cited by two reports is one record with two source memberships', async () => {
+    const read = await readText(CITEGET_POOL, {
+      filename: 'pool.json',
+      format: 'json',
+      grammar: 'tags-array',
+      params: { tagsKey: 'topics', spaces: { sources: 'sources' } },
+    });
+    expect(read.ok).toBe(true);
+    const app = await polytag({
+      data: { seed: toCollectionSeed(read, { primary: 'topics' }) },
+      spaces: { topics: { profile: 'polyhierarchy' }, sources: { profile: 'filesystem' } },
+      view: 'faceted',
+    });
+    expect(Object.keys(app.spaces).sort()).toEqual(['sources', 'topics']);
+    const lee = app.collection.spaces.sources!.edges.filter((e) => e.child === 'lee2021').map((e) => e.parent).sort();
+    expect(lee).toEqual(['reports/a', 'reports/b']);
+    expect(app.collection.records.filter((r) => r.id === 'lee2021')).toHaveLength(1);
+    expect(app.viewMenu.find((m) => m.id === 'faceted')?.enabled).toBe(true);
+  });
+
+  it('the per-run folders import as a filesystem: nested source paths read as tag paths', async () => {
+    const runs = JSON.stringify([
+      { id: 'smith2019', tags: ['reports/a'] },
+      { id: 'lee2021', tags: ['reports/b'] },
+    ]);
+    const read = await readText(runs, { filename: 'runs.json', format: 'json', grammar: 'tag-paths' });
+    expect(read.ok).toBe(true);
+    const app = await polytag({ data: { seed: toCollectionSeed(read) } });
+    expect(app.spaces.groups!.profile).toBe('filesystem');
+  });
+
+  it.todo('tag across runs, merge duplicates\' memberships by ContentRef.hash, smart groups ("missed", "this year"): needs the commands and the sidecar grammar (codec phase 2)');
+});
