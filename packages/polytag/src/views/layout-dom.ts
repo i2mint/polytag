@@ -35,6 +35,8 @@ export interface RenderLayoutOptions<R extends object = Record<string, unknown>>
   readonly maxChips?: number;
   /** The record to create from the title typed in the new-item box. Default `{ title }`. */
   readonly newRecord?: (title: string) => Partial<R>;
+  /** The calendar layout: `anchor` is a time (ms) in the month or week first shown. Default: the newest dated item, else now. */
+  readonly calendar?: { readonly anchor?: number };
 }
 
 export interface LayoutHandle {
@@ -59,6 +61,44 @@ const isTextTarget = (t: EventTarget | null): boolean => {
   return tag === 'textarea' || n.isContentEditable === true || (tag === 'input' && !['checkbox', 'radio', 'button'].includes((n as HTMLInputElement).type));
 };
 
+// ---- the calendar's dates: UTC, weeks start on Monday, so the same data reads the same everywhere
+const DAY_MS = 86_400_000;
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const WEEKDAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+/** Furthest a `Date` can reach, kept clear of by the navigation. */
+const NAV_LIMIT = 8e15;
+const utcDate = (y: number, m: number, d: number): number => {
+  const date = new Date(0);
+  date.setUTCFullYear(y, m, d);
+  date.setUTCHours(0, 0, 0, 0);
+  return date.getTime();
+};
+const dayStart = (ms: number): number => Math.floor(ms / DAY_MS) * DAY_MS;
+const mondayOf = (ms: number): number => dayStart(ms) - ((new Date(ms).getUTCDay() + 6) % 7) * DAY_MS;
+const dayKey = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+const yearText = (y: number): string => (y < 1 ? `${1 - y} BCE` : String(y));
+
+/** The month or week (inclusive ends, in ms) that holds `ms`. */
+interface CalendarPeriod {
+  readonly range: 'month' | 'week';
+  readonly start: number;
+  readonly end: number;
+}
+function periodOf(range: 'month' | 'week', ms: number): CalendarPeriod {
+  if (range === 'week') {
+    const start = mondayOf(ms);
+    return { range, start, end: start + 7 * DAY_MS - 1 };
+  }
+  const d = new Date(ms);
+  const [y, m] = [d.getUTCFullYear(), d.getUTCMonth()];
+  return { range, start: utcDate(y, m, 1), end: utcDate(y, m + 1, 1) - 1 };
+}
+function periodTitle(p: CalendarPeriod): string {
+  const d = new Date(p.start);
+  if (p.range === 'month') return `${MONTH_NAMES[d.getUTCMonth()]} ${yearText(d.getUTCFullYear())}`;
+  return `Week of ${d.getUTCDate()} ${MONTH_NAMES[d.getUTCMonth()]} ${yearText(d.getUTCFullYear())}`;
+}
+
 /** Draw the layout of `model` into `el`. */
 export function renderLayout<R extends object>(el: Element, model: ViewModel<R>, options: RenderLayoutOptions<R> = {}): LayoutHandle {
   mounted.get(el)?.destroy();
@@ -69,6 +109,13 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
   const instance = ++instances;
   const closedYears = new Set<string>();
   let typedTitle = '';
+  // the calendar: where it is looking (set by the options, then by the previous / next buttons)
+  let calAnchor: number | undefined = options.calendar?.anchor;
+  let calPeriod: CalendarPeriod | undefined;
+  const calendarPeriod = (range: 'month' | 'week', newestFirst: readonly { start: number }[]): CalendarPeriod => {
+    const at = calAnchor ?? newestFirst[0]?.start ?? Date.now();
+    return periodOf(range, Number.isFinite(at) && Math.abs(at) < NAV_LIMIT ? at : Date.now());
+  };
 
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, text?: string): HTMLElementTagNameMap[K] => {
     const node = doc.createElement(tag);
@@ -125,7 +172,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     const rows = model.items();
     const selection = model.selection();
     const kind = model.view.layout.kind;
-    const layout = kind === 'table' || kind === 'cards' || kind === 'board' || kind === 'triage' || kind === 'timeline' ? kind : 'list';
+    const layout = kind === 'table' || kind === 'cards' || kind === 'board' || kind === 'triage' || kind === 'timeline' || kind === 'calendar' ? kind : 'list';
     root.setAttribute('data-layout', layout);
     bar.hidden = layout === 'triage'; // one item at a time: no select-all, no new-item box (Undo is on the card)
 
@@ -164,8 +211,9 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
 
     // rows: rebuilt only when the items, their chips, the layout or the order change
     const tri = layout === 'triage' ? model.triage() : undefined;
-    const tl = layout === 'timeline' ? model.timeline() : undefined;
-    const dateKey = tl ? `${tl.entries.map((e) => `${e.id}:${e.start}:${e.end}:${e.precision}:${e.approximate}:${e.relativeTo ?? ''}`).join(',')}|${tl.undated.map((u) => `${u.id}:${u.reason}`).join(',')}` : '';
+    const tl = layout === 'timeline' || layout === 'calendar' ? model.timeline() : undefined;
+    const cal = layout === 'calendar' && tl ? calendarPeriod(model.view.layout.kind === 'calendar' ? model.view.layout.range : 'month', tl.entries) : undefined;
+    const dateKey = tl ? `${cal ? `${cal.start}:${cal.range}|` : ''}${tl.entries.map((e) => `${e.id}:${e.start}:${e.end}:${e.precision}:${e.approximate}:${e.relativeTo ?? ''}`).join(',')}|${tl.undated.map((u) => `${u.id}:${u.reason}`).join(',')}` : '';
     const key = `${layout}|${dateKey}|${tri ? `${tri.problem ?? ''}|${tri.current?.id ?? ''}\u0000${tri.current?.label ?? ''}|${tri.remaining}|${tri.done}|${model.commands().find((c) => c.id === 'revert')?.enabled}` : ''}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
     const active = doc.activeElement;
     const focusAttr = active && content.contains(active) ? (['data-triage-assign', 'data-triage-skip', 'data-move-to'] as const).map((a) => [a, active.getAttribute(a)] as const).find(([, v]) => v !== null) : undefined;
@@ -196,6 +244,98 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
         }
       } else if (rows.length === 0) {
         content.replaceChildren(make('p', { 'data-empty': '' }, 'Nothing to show here.'));
+      } else if (tl && cal) {
+        calPeriod = cal;
+        const titleText = periodTitle(cal);
+        let counter = 0;
+        // an item in a day's cell needs no date; one the grid does not place says its own
+        const entryItem = (row: ItemRow<R>, when: (typeof tl.entries)[number] | undefined, options: { showTime?: boolean; reason?: string } = {}): HTMLElement => {
+          const { showTime = false, reason } = options;
+          const item = make('li', { 'data-id': row.id, ...(when?.approximate ? { 'data-approximate': 'true' } : {}) });
+          const box = checkbox(row);
+          item.append(box);
+          if (when && showTime) {
+            const dt = datetimeAttr(when);
+            const time = make('time', { ...(dt ? { datetime: dt } : {}), id: `polytag-cal-${instance}-${counter++}` }, formatTime(when));
+            box.setAttribute('aria-describedby', time.id);
+            item.append(time);
+          }
+          if (when?.approximate) item.append(make('span', { 'data-approx-marker': '', 'aria-hidden': 'true', title: 'approximate time' }, '≈'));
+          item.append(make('span', { 'data-title': '' }, row.label), chips(row));
+          if (reason) item.append(make('span', { 'data-undated-reason': '' }, ` (${reason})`));
+          return item;
+        };
+        const gridStart = mondayOf(cal.start);
+        const gridEnd = mondayOf(cal.end) + 7 * DAY_MS; // exclusive
+        const inCell = new Map<string, typeof tl.entries>();
+        const coarse: (typeof tl.entries)[number][] = [];
+        const elsewhere: (typeof tl.entries)[number][] = [];
+        for (const entry of tl.entries) {
+          if (entry.precision === 'year' || entry.precision === 'month') (entry.start <= cal.end && entry.end >= cal.start ? coarse : elsewhere).push(entry);
+          else if (entry.start >= gridStart && entry.start < gridEnd) {
+            const k = dayKey(entry.start);
+            inCell.set(k, [...(inCell.get(k) ?? []), entry]);
+          } else elsewhere.push(entry);
+        }
+        const wrap = make('div', { 'data-layout-calendar': '', 'data-range': cal.range });
+        const nav = make('div', { 'data-calendar-nav': '' });
+        nav.append(
+          make('button', { type: 'button', 'data-calendar-prev': '', 'aria-label': `Previous ${cal.range}` }, '‹'),
+          make('h3', { 'data-calendar-title': '', 'aria-live': 'polite' }, titleText),
+          make('button', { type: 'button', 'data-calendar-next': '', 'aria-label': `Next ${cal.range}` }, '›'),
+        );
+        wrap.append(nav);
+        if (coarse.length) {
+          const strip = make('section', { 'data-calendar-coarse': '', 'aria-label': `Known to the ${cal.range}, not the day` });
+          const ul = make('ul');
+          for (const e of coarse) ul.append(entryItem(e.row, e, { showTime: true }));
+          strip.append(ul);
+          wrap.append(strip);
+        }
+        const table = make('table', { 'data-calendar-grid': '', 'aria-label': titleText });
+        const head = make('tr');
+        for (const w of WEEKDAY_NAMES) head.append(make('th', { scope: 'col', 'data-calendar-weekday': '' }, w));
+        const thead = make('thead');
+        thead.append(head);
+        table.append(thead);
+        const body = make('tbody');
+        const shownMonth = new Date(cal.start).getUTCMonth();
+        for (let weekAt = gridStart; weekAt < gridEnd; weekAt += 7 * DAY_MS) {
+          const tr = make('tr');
+          for (let d = 0; d < 7; d++) {
+            const at = weekAt + d * DAY_MS;
+            const date = new Date(at);
+            const td = make('td', { 'data-date': dayKey(at), ...(cal.range === 'month' && date.getUTCMonth() !== shownMonth ? { 'data-outside': 'true' } : {}) });
+            td.append(make('span', { 'data-day': '' }, String(date.getUTCDate())));
+            const here = [...(inCell.get(dayKey(at)) ?? [])].sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+            if (here.length) {
+              const ul = make('ul');
+              for (const e of here) ul.append(entryItem(e.row, e));
+              td.append(ul);
+            }
+            tr.append(td);
+          }
+          body.append(tr);
+        }
+        table.append(body);
+        wrap.append(table);
+        if (elsewhere.length) {
+          const section = make('section', { 'data-calendar-elsewhere': '' });
+          section.append(make('h3', {}, `Other dates (${elsewhere.length})`));
+          const ul = make('ul');
+          for (const e of elsewhere) ul.append(entryItem(e.row, e, { showTime: true }));
+          section.append(ul);
+          wrap.append(section);
+        }
+        if (tl.undated.length) {
+          const section = make('section', { 'data-bucket': 'undated' });
+          section.append(make('h3', {}, `Undated (${tl.undated.length})`));
+          const ul = make('ul');
+          for (const u of tl.undated) ul.append(entryItem(u.row, undefined, { reason: undatedText(u.reason) }));
+          section.append(ul);
+          wrap.append(section);
+        }
+        content.replaceChildren(wrap);
       } else if (tl) {
         const labels = new Map(rows.map((r) => [r.id, r.label] as const));
         let counter = 0;
@@ -333,6 +473,21 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
   const onClick = (event: Event): void => {
     const target = event.target as Element | null;
     if (!alive || !target || typeof target.closest !== 'function') return;
+    const step = target.closest('button[data-calendar-prev], button[data-calendar-next]');
+    if (step && calPeriod) {
+      const dir = step.hasAttribute('data-calendar-next') ? 1 : -1;
+      const next = calPeriod.range === 'week' ? calPeriod.start + dir * 7 * DAY_MS : (() => {
+        const d = new Date(calPeriod.start);
+        return utcDate(d.getUTCFullYear(), d.getUTCMonth() + dir, 1);
+      })();
+      if (Math.abs(next) < NAV_LIMIT) {
+        calAnchor = next;
+        draw();
+        // the buttons were replaced with the page: keep the focus where the user pressed
+        content.querySelector<HTMLElement>(dir > 0 ? '[data-calendar-next]' : '[data-calendar-prev]')?.focus();
+      }
+      return;
+    }
     const box = target.closest('input[data-row-select]');
     if (box) {
       model.dispatch('select', { ids: [box.getAttribute('data-row-select')], how: 'toggle' });

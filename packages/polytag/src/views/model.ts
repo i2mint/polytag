@@ -211,7 +211,7 @@ export interface ViewModel<R extends object = Record<string, unknown>> {
   tagging(): readonly TagState[];
   /** The groups the collection has (a board's columns, a tag menu's choices). */
   groups(): readonly GroupInfo[];
-  /** The timeline layout's placement: relations (`after x`) are resolved over the whole collection, then cut to the rows shown. Empty outside a timeline lens. */
+  /** The timeline (and calendar) layout's placement: relations (`after x`) are resolved over the whole collection, then cut to the rows shown. Empty outside a timeline or calendar lens. */
   timeline(): TimelineView<R>;
   /** The triage queue (what is in no group, one at a time): empty and without a current item outside a triage lens. */
   triage(): TriageState<R>;
@@ -727,8 +727,9 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   };
 
   const timelineView = (): TimelineView<R> => {
-    if (view.layout.kind !== 'timeline') return { entries: [], undated: [] };
-    const cfg = view.layout;
+    if (view.layout.kind !== 'timeline' && view.layout.kind !== 'calendar') return { entries: [], undated: [] };
+    // a calendar places its items by one date field, as a timeline without spans
+    const cfg = view.layout.kind === 'timeline' ? view.layout : { startField: view.layout.dateField, endField: undefined };
     const shown = rows();
     const byId = new Map<string, ItemRow<R>>();
     for (const r of shown) if (!byId.has(r.id)) byId.set(r.id, r);
