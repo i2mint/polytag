@@ -27,7 +27,7 @@
  */
 
 import { boardOf } from './board.js';
-import { datetimeAttr, formatTime, timelineModel } from './timeline.js';
+import { datetimeAttr, formatTime, undatedText, yearsOf } from './timeline.js';
 import type { ItemRow, ViewModel } from './model.js';
 
 export interface RenderLayoutOptions<R extends object = Record<string, unknown>> {
@@ -45,6 +45,7 @@ export interface LayoutHandle {
 export const LAYOUT_COMMANDS = ['select-all', 'clear-selection', 'create-item', 'remove-from-scope', 'delete', 'revert'] as const;
 
 const mounted = new WeakMap<Element, LayoutHandle>();
+let instances = 0;
 
 const isTextTarget = (t: EventTarget | null): boolean => {
   const n = t as HTMLElement | null;
@@ -60,6 +61,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
   const maxChips = options.maxChips ?? 3;
   const newRecord = options.newRecord ?? ((title: string) => ({ title }) as unknown as Partial<R>);
   let alive = true;
+  const instance = ++instances;
   const closedYears = new Set<string>();
   let typedTitle = '';
 
@@ -94,7 +96,8 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     box.checked = row.selected;
     return box;
   };
-  const boxes = (): HTMLInputElement[] => [...content.querySelectorAll<HTMLInputElement>('input[data-row-select]')];
+  // a checkbox inside a collapsed year cannot take focus: leave it out of the keys and the tab stop
+  const boxes = (): HTMLInputElement[] => [...content.querySelectorAll<HTMLInputElement>('input[data-row-select]')].filter((b) => !b.closest('details:not([open])'));
 
   const enabled = (id: string): boolean => model.commands().some((c) => c.id === id && c.enabled);
 
@@ -156,7 +159,8 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
 
     // rows: rebuilt only when the items, their chips, the layout or the order change
     const tri = layout === 'triage' ? model.triage() : undefined;
-    const dateKey = layout === 'timeline' && model.view.layout.kind === 'timeline' ? rows.map((r) => `${String((r.record as Record<string, unknown>)[(model.view.layout as { startField: string }).startField])}~${String((r.record as Record<string, unknown>)[(model.view.layout as { endField?: string }).endField ?? ''])}`).join(',') : '';
+    const tl = layout === 'timeline' ? model.timeline() : undefined;
+    const dateKey = tl ? `${tl.entries.map((e) => `${e.id}:${e.start}:${e.end}:${e.precision}:${e.approximate}:${e.relativeTo ?? ''}`).join(',')}|${tl.undated.map((u) => `${u.id}:${u.reason}`).join(',')}` : '';
     const key = `${layout}|${dateKey}|${tri ? `${tri.current?.id ?? ''}\u0000${tri.current?.label ?? ''}|${tri.remaining}|${tri.done}|${model.commands().find((c) => c.id === 'revert')?.enabled}` : ''}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
     const active = doc.activeElement;
     const focusAttr = active && content.contains(active) ? (['data-triage-assign', 'data-triage-skip', 'data-move-to'] as const).map((a) => [a, active.getAttribute(a)] as const).find(([, v]) => v !== null) : undefined;
@@ -186,62 +190,45 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
         }
       } else if (rows.length === 0) {
         content.replaceChildren(make('p', { 'data-empty': '' }, 'Nothing to show here.'));
-      } else if (layout === 'timeline' && model.view.layout.kind === 'timeline') {
-        const cfg = model.view.layout;
-        const byId = new Map(rows.map((r) => [r.id, r] as const));
-        let model2;
-        try {
-          model2 = timelineModel(
-            rows.map((r) => ({ id: r.id, [cfg.startField]: (r.record as Record<string, unknown>)[cfg.startField], ...(cfg.endField ? { [cfg.endField]: (r.record as Record<string, unknown>)[cfg.endField] } : {}) })),
-            { startField: cfg.startField, endField: cfg.endField },
-          );
-        } catch (error) {
-          model2 = undefined;
-          content.replaceChildren(make('p', { 'data-error': '' }, `The timeline cannot be drawn: ${error instanceof Error ? error.message : String(error)}`));
+      } else if (tl) {
+        const labels = new Map(rows.map((r) => [r.id, r.label] as const));
+        let counter = 0;
+        const li = (row: ItemRow<R>, when?: (typeof tl.entries)[number], reason?: string): HTMLElement => {
+          const item = make('li', { 'data-id': row.id, ...(when?.approximate ? { 'data-approximate': 'true' } : {}) });
+          const box = checkbox(row);
+          item.append(box);
+          if (when) {
+            const dt = datetimeAttr(when);
+            const time = make('time', { ...(dt ? { datetime: dt } : {}), id: `polytag-time-${instance}-${counter++}` }, formatTime(when, (id) => labels.get(id)));
+            box.setAttribute('aria-describedby', time.id);
+            item.append(time);
+            if (when.approximate) item.append(make('span', { 'data-approx-marker': '', 'aria-hidden': 'true', title: 'approximate time' }, '≈'));
+          }
+          item.append(make('span', { 'data-title': '' }, row.label), chips(row));
+          if (reason) item.append(make('span', { 'data-undated-reason': '' }, ` (${reason})`));
+          return item;
+        };
+        const wrap = make('div', { 'data-layout-timeline': '' });
+        const placed = make('div', { 'data-timeline': 'placed' });
+        for (const group of yearsOf(tl.entries)) {
+          const details = make('details', { 'data-year': group.key, 'data-year-label': group.label });
+          if (!closedYears.has(group.key)) details.setAttribute('open', '');
+          details.append(make('summary', {}, `${group.label} (${group.entries.length})`));
+          const ol = make('ol');
+          for (const entry of group.entries) ol.append(li(entry.row, entry));
+          details.append(ol);
+          placed.append(details);
         }
-        if (model2) {
-          const li = (id: string, when?: (typeof model2.entries)[number], reason?: string): HTMLElement => {
-            const row = byId.get(id)!;
-            const item = make('li', { 'data-id': id, ...(when?.approximate ? { 'data-approximate': 'true' } : {}), ...(reason ? { title: reason } : {}) });
-            item.append(checkbox(row));
-            if (when) {
-              const dt = datetimeAttr(when);
-              item.append(make('time', dt ? { datetime: dt } : {}, formatTime(when)));
-              if (when.approximate) item.append(make('span', { 'data-approx-marker': '', title: 'approximate time' }, '≈'));
-            }
-            item.append(make('span', { 'data-title': '' }, row.label), chips(row));
-            return item;
-          };
-          const wrap = make('div', { 'data-layout-timeline': '' });
-          const placed = make('div', { 'data-timeline': 'placed' });
-          const years = new Map<string, HTMLElement[]>();
-          for (const entry of model2.entries) {
-            const year = String(new Date(entry.start).getUTCFullYear());
-            const list = years.get(year);
-            const node = li(entry.id, entry);
-            if (list) list.push(node);
-            else years.set(year, [node]);
-          }
-          for (const [year, nodes] of years) {
-            const details = make('details', { 'data-year': year });
-            if (!closedYears.has(year)) details.setAttribute('open', '');
-            details.append(make('summary', {}, `${year} (${nodes.length})`));
-            const ul = make('ul');
-            ul.append(...nodes);
-            details.append(ul);
-            placed.append(details);
-          }
-          wrap.append(placed);
-          if (model2.undated.length) {
-            const section = make('section', { 'data-bucket': 'undated' });
-            section.append(make('h3', {}, `Undated (${model2.undated.length})`));
-            const ul = make('ul');
-            for (const u of model2.undated) ul.append(li(u.id, undefined, u.reason));
-            section.append(ul);
-            wrap.append(section);
-          }
-          content.replaceChildren(wrap);
+        wrap.append(placed);
+        if (tl.undated.length) {
+          const section = make('section', { 'data-bucket': 'undated' });
+          section.append(make('h3', {}, `Undated (${tl.undated.length})`));
+          const ol = make('ol');
+          for (const u of tl.undated) ol.append(li(u.row, undefined, undatedText(u.reason)));
+          section.append(ol);
+          wrap.append(section);
         }
+        content.replaceChildren(wrap);
       } else if (layout === 'board' && model.view.layout.kind === 'board') {
         const cfg = model.view.layout;
         const board = boardOf(rows, model.groups(), { family: cfg.groupBy.family, multiValue: cfg.multiValue, showEmpty: cfg.showEmpty });
@@ -300,6 +287,13 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
       if (b && b.checked !== row.selected) b.checked = row.selected;
       if (row.selected) node.setAttribute('data-selected', 'true');
       else node.removeAttribute('data-selected');
+    }
+    for (const d of content.querySelectorAll<HTMLDetailsElement>('details[data-year]')) {
+      const total = d.querySelectorAll('li[data-id]').length;
+      const picked = d.querySelectorAll('input[data-row-select]:checked').length;
+      const summary = d.querySelector('summary');
+      const text = `${d.getAttribute('data-year-label') ?? d.getAttribute('data-year')} (${total}${picked ? `, ${picked} selected` : ''})`;
+      if (summary && summary.textContent !== text) summary.textContent = text;
     }
     const movable = enabled('move-to-column');
     const moveReason = model.commands().find((c) => c.id === 'move-to-column')?.reason;
@@ -432,6 +426,8 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
   draw();
   el.addEventListener('click', onClick);
   el.addEventListener('keydown', onKeydown);
+  const onToggle = (): void => syncTabStop(null);
+  el.addEventListener('toggle', onToggle, true);
   const off = model.subscribe(draw);
   const handle: LayoutHandle = {
     destroy() {
@@ -440,6 +436,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
       off();
       el.removeEventListener('click', onClick);
       el.removeEventListener('keydown', onKeydown);
+      el.removeEventListener('toggle', onToggle, true);
       el.replaceChildren();
       if (mounted.get(el) === handle) mounted.delete(el);
     },
