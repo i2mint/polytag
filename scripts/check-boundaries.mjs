@@ -562,7 +562,9 @@ async function unlistedTestErrors(packageDir, subpaths, tagAwareFiles, { absWork
   const selfAware = new Set(tagAwareSubpaths.map(selfName));
   const selfAgnostic = new Set(Object.keys(subpaths).filter((k) => !subpaths[k].tagAware).map(selfName));
   const isTagAwareImport = (spec) => isForbidden(spec) || selfAware.has(spec);
-  const listed = new Set(Object.values(subpaths).filter((s) => !s.tagAware).flatMap((s) => s.tests ?? []));
+  // `tests` run under the runtime guard; `unguardedTests` cannot (a DOM test: jsdom does not load under the
+  // Node loader hooks), so they get this static check only. Both count as listed.
+  const listed = new Set(Object.values(subpaths).filter((s) => !s.tagAware).flatMap((s) => [...(s.tests ?? []), ...(s.unguardedTests ?? [])]));
   const own = isOwnFile(packageDir);
   const tests = readdirSync(testsDir, { recursive: true })
     .map((f) => toPosix(join('tests', String(f))))
