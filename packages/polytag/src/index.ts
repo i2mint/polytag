@@ -108,3 +108,14 @@ export {
 } from './import-plan.js';
 export { type ExportScope, type ScopeOptions, scopeSpace } from './scope.js';
 export { type CollectionSeed, type SeedOptions, fromCollectionSeed, toCollectionSeed } from './collection-seed.js';
+export {
+  type BackendConfig,
+  type PolytagApp,
+  type PolytagConfig,
+  type PolytagData,
+  type PolytagSpace,
+  type SpaceConfig,
+  type SpaceProfile,
+  inferProfile,
+  polytag,
+} from './facade.js';

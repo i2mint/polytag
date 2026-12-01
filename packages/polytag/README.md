@@ -16,4 +16,21 @@ exportChoices(read.space, { format: 'csv' });                    // every CSV gr
 const { text: csv, loss } = await writeText(read.space, { format: 'csv', grammar: 'edge-rows' });
 ```
 
+The one call composes those pieces (nothing removed from the API above):
+
+```ts
+import { polytag } from 'polytag';
+
+const app = await polytag({
+  data: { text, format: 'auto', grammar: 'auto' },   // or { seed } for an existing collection
+  backend: { name: 'localStorage', options: { storageKey: 'notes' } },
+  spaces: { groups: { profile: 'auto' } },           // inferred from the data when absent
+  view: 'three-pane',                                // a menu id, or a full ViewConfig
+});
+app.collection; app.spaces; app.view; app.viewMenu;  // headless: records, spaces with profiles, the lens, the ranked menu
+app.toCode();                                        // the call that reproduces this; secrets as process.env references
+```
+
+`polytag()` rejects, with the diagnostics, when the data does not read. The backend is a descriptor checked for shape (`bifurcated` needs `metadata` and `content`) and passed through: the backend catalog is not built yet. The profile inference is a stand-in until zodal-groups publishes its own.
+
 Grammars: `nested`, `tags-array`, `tag-paths`, `members-map`, `edge-rows`, `delimited`, `one-hot`, `node-link`. Reading never throws on bad data (problems are `diagnostics`); the loss report lists every dropped id before anything is written.
