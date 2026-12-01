@@ -734,13 +734,14 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     const byId = new Map<string, ItemRow<R>>();
     for (const r of shown) if (!byId.has(r.id)) byId.set(r.id, r);
     // a record with no id, or an id seen before, cannot be placed: it is undated, and the rest are still drawn
+    const rowOf = new Map(shown.map((x) => [x.record, x] as const));
     const seen = new Set<string>();
     const bad: { id: string; reason: UndatedReason; row: ItemRow<R> }[] = [];
     const wrapped: Record<string, unknown>[] = [];
     for (const r of snapshot().records) {
       const id = port.idOf(r);
       const rec = r as Record<string, unknown>;
-      const row = shown.find((x) => x.record === r);
+      const row = rowOf.get(r);
       if (id === '' || seen.has(id)) {
         if (row) bad.push({ id, reason: id === '' ? 'no-id' : 'same-id', row });
         continue;

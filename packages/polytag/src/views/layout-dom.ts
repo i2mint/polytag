@@ -65,6 +65,7 @@ const isTextTarget = (t: EventTarget | null): boolean => {
 const DAY_MS = 86_400_000;
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const WEEKDAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const WEEKDAY_FULL = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 /** Furthest a `Date` can reach, kept clear of by the navigation. */
 const NAV_LIMIT = 8e15;
 const utcDate = (y: number, m: number, d: number): number => {
@@ -75,7 +76,7 @@ const utcDate = (y: number, m: number, d: number): number => {
 };
 const dayStart = (ms: number): number => Math.floor(ms / DAY_MS) * DAY_MS;
 const mondayOf = (ms: number): number => dayStart(ms) - ((new Date(ms).getUTCDay() + 6) % 7) * DAY_MS;
-const dayKey = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+const dayKey = (ms: number): string => new Date(ms).toISOString().slice(0, -14); // `T00:00:00.000Z` off: right for extended (BCE, > 9999) years too
 const yearText = (y: number): string => (y < 1 ? `${1 - y} BCE` : String(y));
 
 /** The month or week (inclusive ends, in ms) that holds `ms`. */
@@ -113,8 +114,12 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
   let calAnchor: number | undefined = options.calendar?.anchor;
   let calPeriod: CalendarPeriod | undefined;
   const calendarPeriod = (range: 'month' | 'week', newestFirst: readonly { start: number }[]): CalendarPeriod => {
-    const at = calAnchor ?? newestFirst[0]?.start ?? Date.now();
-    return periodOf(range, Number.isFinite(at) && Math.abs(at) < NAV_LIMIT ? at : Date.now());
+    // the newest item not after now (a far-future sentinel does not take the calendar), else the nearest to now
+    const now = Date.now();
+    const at = calAnchor ?? (newestFirst.find((e) => e.start <= now) ?? newestFirst.at(-1))?.start ?? now;
+    const period = periodOf(range, Number.isFinite(at) && Math.abs(at) < NAV_LIMIT ? at : now);
+    if (calAnchor === undefined && newestFirst.length) calAnchor = period.start; // locked: a filter or a new item does not move it under the user
+    return period;
   };
 
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, text?: string): HTMLElementTagNameMap[K] => {
@@ -127,6 +132,8 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
   // the parts that persist
   const root = make('section', { class: 'polytag-layout' });
   const live = make('div', { role: 'status', 'aria-live': 'polite', 'data-live': '' });
+  // the calendar's period, announced when it changes (its own region: the other carries the selection)
+  const periodLive = make('div', { role: 'status', 'aria-live': 'polite', 'data-calendar-live': '', style: 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)' });
   const bar = make('div', { role: 'group', 'aria-label': 'Selection and item commands', 'data-toolbar': '' });
   const header = make('input', { type: 'checkbox', 'data-select-header': '', 'aria-label': 'Select all shown' });
   const titleInput = make('input', { type: 'text', 'data-new-title': '', 'aria-label': 'Title of the new item', placeholder: 'New item title' });
@@ -134,7 +141,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
   const messagesEl = make('div', { role: 'alert', 'data-messages': '' });
   const content = make('div', { 'data-content': '' });
   bar.append(header, titleInput, buttons);
-  root.append(live, bar, messagesEl, content);
+  root.append(live, periodLive, bar, messagesEl, content);
 
   const chips = (row: ItemRow<R>): HTMLElement => {
     const wrap = make('span', { 'data-chips': '' });
@@ -216,7 +223,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     const dateKey = tl ? `${cal ? `${cal.start}:${cal.range}|` : ''}${tl.entries.map((e) => `${e.id}:${e.start}:${e.end}:${e.precision}:${e.approximate}:${e.relativeTo ?? ''}`).join(',')}|${tl.undated.map((u) => `${u.id}:${u.reason}`).join(',')}` : '';
     const key = `${layout}|${dateKey}|${tri ? `${tri.problem ?? ''}|${tri.current?.id ?? ''}\u0000${tri.current?.label ?? ''}|${tri.remaining}|${tri.done}|${model.commands().find((c) => c.id === 'revert')?.enabled}` : ''}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
     const active = doc.activeElement;
-    const focusAttr = active && content.contains(active) ? (['data-triage-assign', 'data-triage-skip', 'data-move-to'] as const).map((a) => [a, active.getAttribute(a)] as const).find(([, v]) => v !== null) : undefined;
+    const focusAttr = active && content.contains(active) ? (['data-triage-assign', 'data-triage-skip', 'data-move-to', 'data-calendar-prev', 'data-calendar-next'] as const).map((a) => [a, active.getAttribute(a)] as const).find(([, v]) => v !== null) : undefined;
     const focusId = active && content.contains(active) ? active.getAttribute('data-row-select') : null;
     const focusIndex = focusId === null ? -1 : boxes().findIndex((b) => b === active);
     // a card drawn twice (a board in `duplicate` mode): which copy had the focus
@@ -247,16 +254,19 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
       } else if (tl && cal) {
         calPeriod = cal;
         const titleText = periodTitle(cal);
+        if (periodLive.textContent !== titleText) periodLive.textContent = titleText;
+        const titles = new Map(rows.map((r) => [r.id, r.label] as const));
         let counter = 0;
         // an item in a day's cell needs no date; one the grid does not place says its own
-        const entryItem = (row: ItemRow<R>, when: (typeof tl.entries)[number] | undefined, options: { showTime?: boolean; reason?: string } = {}): HTMLElement => {
-          const { showTime = false, reason } = options;
+        const entryItem = (row: ItemRow<R>, when: (typeof tl.entries)[number] | undefined, options: { showTime?: boolean; reason?: string; describedBy?: string } = {}): HTMLElement => {
+          const { showTime = false, reason, describedBy } = options;
           const item = make('li', { 'data-id': row.id, ...(when?.approximate ? { 'data-approximate': 'true' } : {}) });
           const box = checkbox(row);
           item.append(box);
+          if (describedBy) box.setAttribute('aria-describedby', describedBy);
           if (when && showTime) {
             const dt = datetimeAttr(when);
-            const time = make('time', { ...(dt ? { datetime: dt } : {}), id: `polytag-cal-${instance}-${counter++}` }, formatTime(when));
+            const time = make('time', { ...(dt ? { datetime: dt } : {}), id: `polytag-cal-${instance}-${counter++}` }, formatTime(when, (id) => titles.get(id)));
             box.setAttribute('aria-describedby', time.id);
             item.append(time);
           }
@@ -267,21 +277,24 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
         };
         const gridStart = mondayOf(cal.start);
         const gridEnd = mondayOf(cal.end) + 7 * DAY_MS; // exclusive
-        const inCell = new Map<string, typeof tl.entries>();
+        const inCell = new Map<string, (typeof tl.entries)[number][]>();
         const coarse: (typeof tl.entries)[number][] = [];
         const elsewhere: (typeof tl.entries)[number][] = [];
         for (const entry of tl.entries) {
-          if (entry.precision === 'year' || entry.precision === 'month') (entry.start <= cal.end && entry.end >= cal.start ? coarse : elsewhere).push(entry);
+          if (entry.relativeTo !== undefined) elsewhere.push(entry); // placed against another item: its day is not known
+          else if (entry.precision === 'year' || entry.precision === 'month') (entry.start <= cal.end && entry.end >= cal.start ? coarse : elsewhere).push(entry);
           else if (entry.start >= gridStart && entry.start < gridEnd) {
             const k = dayKey(entry.start);
-            inCell.set(k, [...(inCell.get(k) ?? []), entry]);
+            const list = inCell.get(k);
+            if (list) list.push(entry);
+            else inCell.set(k, [entry]);
           } else elsewhere.push(entry);
         }
         const wrap = make('div', { 'data-layout-calendar': '', 'data-range': cal.range });
         const nav = make('div', { 'data-calendar-nav': '' });
         nav.append(
           make('button', { type: 'button', 'data-calendar-prev': '', 'aria-label': `Previous ${cal.range}` }, '‹'),
-          make('h3', { 'data-calendar-title': '', 'aria-live': 'polite' }, titleText),
+          make('h3', { 'data-calendar-title': '' }, titleText),
           make('button', { type: 'button', 'data-calendar-next': '', 'aria-label': `Next ${cal.range}` }, '›'),
         );
         wrap.append(nav);
@@ -306,11 +319,12 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
             const at = weekAt + d * DAY_MS;
             const date = new Date(at);
             const td = make('td', { 'data-date': dayKey(at), ...(cal.range === 'month' && date.getUTCMonth() !== shownMonth ? { 'data-outside': 'true' } : {}) });
-            td.append(make('span', { 'data-day': '' }, String(date.getUTCDate())));
-            const here = [...(inCell.get(dayKey(at)) ?? [])].sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+            const labelId = `polytag-cal-${instance}-day-${dayKey(at)}`;
+            td.append(make('span', { 'data-day': '', 'aria-hidden': 'true' }, String(date.getUTCDate())), make('span', { id: labelId, 'data-day-label': '', style: 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)' }, `${WEEKDAY_FULL[d]} ${date.getUTCDate()} ${MONTH_NAMES[date.getUTCMonth()]} ${yearText(date.getUTCFullYear())}`));
+            const here = (inCell.get(dayKey(at)) ?? []).sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
             if (here.length) {
               const ul = make('ul');
-              for (const e of here) ul.append(entryItem(e.row, e));
+              for (const e of here) ul.append(entryItem(e.row, e, { describedBy: labelId }));
               td.append(ul);
             }
             tr.append(td);
