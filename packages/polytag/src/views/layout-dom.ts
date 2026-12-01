@@ -1,14 +1,19 @@
 /**
  * `renderLayout`: the layout DOM of a view model (i2mint/polytag#3, slice S2): the items in
- * scope as a table (an ARIA grid), a list, or cards, with the chips of each item, a tri-state
- * header checkbox, "select all matching", a live region for the selection, a message region,
- * and a bar of the commands that need no argument (new item, remove from group, delete, undo).
+ * scope as a table, a list, or cards, with the chips of each item, a tri-state header
+ * checkbox, "select all matching", a live region for the selection, a message region, and a
+ * bar of the commands that need no argument (new item, remove from group, delete, undo).
  *
  * It draws and reports, nothing more: the navigator, the tag widgets and the inspector belong
- * to the shell (slice S4). Everything the data supplies goes in as text, never markup. The
- * control that has focus keeps it across a redraw. Keys: ArrowUp/ArrowDown/Home/End move
- * between the row checkboxes, Space toggles (a checkbox does that itself), Mod+A selects all
- * matching, Escape clears.
+ * to the shell (slice S4). Everything the data supplies goes in as text, never markup.
+ *
+ * What is redrawn: the two live regions and the command bar persist (so a screen reader hears
+ * their changes, and typed text survives); the rows are rebuilt only when the items, their
+ * chips, the scope or the filter change, and a selection change only updates the checkboxes in
+ * place. The control that has focus keeps it (or the row at its place, if it is gone).
+ * Only one row checkbox is a tab stop; ArrowUp/ArrowDown/Home/End move between them.
+ * Mod+A selects all matching, Escape clears, Mod+Z undoes: none of them when the key is
+ * typed into a text field, while composing, or when there is nothing to do.
  *
  * ```ts
  * const model = createViewModel(port, lens);
@@ -16,14 +21,18 @@
  * layout.destroy();
  * ```
  *
+ * One layout per element: a second `renderLayout` on the same element replaces the first.
+ *
  * Tag-agnostic: no `@zodal/groups-*` import.
  */
 
 import type { ItemRow, ViewModel } from './model.js';
 
-export interface RenderLayoutOptions {
+export interface RenderLayoutOptions<R extends object = Record<string, unknown>> {
   /** Chips shown on an item before `+N`. Default 3. */
   readonly maxChips?: number;
+  /** The record to create from the title typed in the new-item box. Default `{ title }`. */
+  readonly newRecord?: (title: string) => Partial<R>;
 }
 
 export interface LayoutHandle {
@@ -33,13 +42,23 @@ export interface LayoutHandle {
 /** The commands the layout gives a button; the rest need an argument (a group, a tag, text) a shell supplies. */
 export const LAYOUT_COMMANDS = ['select-all', 'clear-selection', 'create-item', 'remove-from-scope', 'delete', 'revert'] as const;
 
+const mounted = new WeakMap<Element, LayoutHandle>();
+
+const isTextTarget = (t: EventTarget | null): boolean => {
+  const n = t as HTMLElement | null;
+  if (!n || typeof n.tagName !== 'string') return false;
+  const tag = n.tagName.toLowerCase();
+  return tag === 'textarea' || n.isContentEditable === true || (tag === 'input' && !['checkbox', 'radio', 'button'].includes((n as HTMLInputElement).type));
+};
+
 /** Draw the layout of `model` into `el`. */
-export function renderLayout<R extends object>(el: Element, model: ViewModel<R>, options: RenderLayoutOptions = {}): LayoutHandle {
+export function renderLayout<R extends object>(el: Element, model: ViewModel<R>, options: RenderLayoutOptions<R> = {}): LayoutHandle {
+  mounted.get(el)?.destroy();
   const doc = el.ownerDocument;
-  /** What was typed in the new-item box, kept across a redraw that is not caused by creating it. */
-  let typedTitle = '';
   const maxChips = options.maxChips ?? 3;
+  const newRecord = options.newRecord ?? ((title: string) => ({ title }) as unknown as Partial<R>);
   let alive = true;
+  let typedTitle = '';
 
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, text?: string): HTMLElementTagNameMap[K] => {
     const node = doc.createElement(tag);
@@ -47,7 +66,18 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     if (text !== undefined) node.textContent = text;
     return node;
   };
-  const run = (id: string, args?: Record<string, unknown>): void => void model.dispatch(id, args);
+
+  // the parts that persist
+  const root = make('section', { class: 'polytag-layout' });
+  const live = make('div', { role: 'status', 'aria-live': 'polite', 'data-live': '' });
+  const bar = make('div', { role: 'group', 'aria-label': 'Selection and item commands', 'data-toolbar': '' });
+  const header = make('input', { type: 'checkbox', 'data-select-header': '', 'aria-label': 'Select all shown' });
+  const titleInput = make('input', { type: 'text', 'data-new-title': '', 'aria-label': 'Title of the new item', placeholder: 'New item title' });
+  const buttons = make('span', { 'data-commands': '' });
+  const messagesEl = make('div', { role: 'alert', 'data-messages': '' });
+  const content = make('div', { 'data-content': '' });
+  bar.append(header, titleInput, buttons);
+  root.append(live, bar, messagesEl, content);
 
   const chips = (row: ItemRow<R>): HTMLElement => {
     const wrap = make('span', { 'data-chips': '' });
@@ -57,144 +87,209 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     return wrap;
   };
   const checkbox = (row: ItemRow<R>): HTMLInputElement => {
-    const box = make('input', { type: 'checkbox', 'data-row-select': row.id, 'aria-label': `Select ${row.label}` });
+    const box = make('input', { type: 'checkbox', 'data-row-select': row.id, 'aria-label': `Select ${row.label}`, tabindex: '-1' });
     box.checked = row.selected;
     return box;
+  };
+  const boxes = (): HTMLInputElement[] => [...content.querySelectorAll<HTMLInputElement>('input[data-row-select]')];
+  const rowOf = (id: string): Element | undefined => [...content.querySelectorAll('[data-id]')].find((n) => n.getAttribute('data-id') === id);
+
+  let structure = '';
+  let messageSig = '';
+  let commandSig = '';
+
+  const syncTabStop = (preferred?: Element | null): void => {
+    const all = boxes();
+    const stop = (preferred && all.includes(preferred as HTMLInputElement) ? (preferred as HTMLInputElement) : undefined) ?? all.find((b) => b.tabIndex === 0) ?? all[0];
+    for (const b of all) b.tabIndex = b === stop ? 0 : -1;
   };
 
   const draw = (): void => {
     if (!alive) return;
-    typedTitle = el.querySelector<HTMLInputElement>('input[data-new-title]')?.value ?? typedTitle;
-    const active = doc.activeElement;
-    const focusKey = active && el.contains(active) ? (['data-row-select', 'data-select-header', 'data-select-all', 'data-command', 'data-new-title'] as const).map((a) => [a, active.getAttribute(a)] as const).find(([, v]) => v !== null) : undefined;
-    const kind = model.view.layout.kind;
-    const layout = kind === 'table' || kind === 'cards' ? kind : 'list';
     const rows = model.items();
     const selection = model.selection();
+    const layout = model.view.layout.kind === 'table' || model.view.layout.kind === 'cards' ? model.view.layout.kind : 'list';
+    root.setAttribute('data-layout', layout);
 
-    const root = make('section', { class: 'polytag-layout', 'data-layout': layout });
-    root.append(make('div', { role: 'status', 'aria-live': 'polite', 'data-live': '' }, selection.liveText));
-
-    const header = make('input', { type: 'checkbox', 'data-select-header': '', 'aria-label': 'Select all shown' });
+    // live region: text only when it changes
+    if (live.textContent !== selection.liveText) live.textContent = selection.liveText;
     header.checked = selection.header === 'all';
     header.indeterminate = selection.header === 'some';
-    header.setAttribute('aria-checked', selection.header === 'all' ? 'true' : selection.header === 'some' ? 'mixed' : 'false');
-    const bar = make('div', { role: 'toolbar', 'aria-label': 'Selection and item commands', 'data-toolbar': '' });
-    bar.append(header);
-    for (const cmd of model.commands().filter((c) => (LAYOUT_COMMANDS as readonly string[]).includes(c.id))) {
-      if (cmd.id === 'create-item') {
-        const input = make('input', { type: 'text', 'data-new-title': '', 'aria-label': 'Title of the new item', placeholder: 'New item title' });
-        input.value = typedTitle;
-        bar.append(input);
-      }
-      const label = cmd.id === 'select-all' ? `Select all matching (${rows.length})` : cmd.label;
-      const button = make('button', { type: 'button', ...(cmd.id === 'select-all' ? { 'data-select-all': '' } : {}), 'data-command': cmd.id, ...(cmd.destructive ? { 'data-destructive': 'true' } : {}) }, label);
-      button.disabled = !cmd.enabled;
-      if (!cmd.enabled && cmd.reason) button.title = cmd.reason;
-      bar.append(button);
-    }
-    root.append(bar);
 
-    const messages = make('div', { role: 'alert', 'data-messages': '' });
-    for (const m of model.state().messages) messages.append(make('p', { 'data-message': m.kind }, m.fix ? `${m.text} (${m.fix})` : m.text));
-    root.append(messages);
-
-    if (rows.length === 0) {
-      root.append(make('p', { 'data-empty': '' }, 'Nothing to show here.'));
-    } else if (layout === 'table') {
-      const table = make('table', { role: 'grid', 'aria-label': 'Items' });
-      const head = make('thead');
-      const hr = make('tr');
-      for (const h of ['', 'Item', 'Tags']) hr.append(make('th', { scope: 'col' }, h));
-      head.append(hr);
-      const body = make('tbody');
-      for (const row of rows) {
-        const tr = make('tr', { 'data-id': row.id, ...(row.selected ? { 'aria-selected': 'true' } : {}) });
-        const c1 = make('td');
-        c1.append(checkbox(row));
-        tr.append(c1, make('td', { 'data-title': '' }, row.label));
-        const c3 = make('td');
-        c3.append(chips(row));
-        tr.append(c3);
-        body.append(tr);
-      }
-      table.append(head, body);
-      root.append(table);
-    } else {
-      const list = make('ul', layout === 'cards' ? { 'data-layout-cards': '' } : { 'data-layout-list': '' });
-      for (const row of rows) {
-        const li = make('li', { 'data-id': row.id, ...(row.selected ? { 'aria-selected': 'true' } : {}) });
-        li.append(checkbox(row), make('span', { 'data-title': '' }, row.label), chips(row));
-        list.append(li);
-      }
-      root.append(list);
+    // command buttons, rebuilt only when what they say or allow changes (the title box persists)
+    const commands = model.commands().filter((c) => (LAYOUT_COMMANDS as readonly string[]).includes(c.id));
+    const sig = JSON.stringify([commands.map((c) => [c.id, c.label, c.enabled, c.reason ?? '']), rows.length]);
+    const focused = doc.activeElement;
+    const focusedCommand = focused && buttons.contains(focused) ? focused.getAttribute('data-command') : null;
+    if (sig !== commandSig) {
+      commandSig = sig;
+      buttons.replaceChildren(
+        ...commands.map((cmd) => {
+          const label = cmd.id === 'select-all' ? `Select all matching (${rows.length})` : cmd.label;
+          const b = make('button', { type: 'button', ...(cmd.id === 'select-all' ? { 'data-select-all': '' } : {}), 'data-command': cmd.id, ...(cmd.destructive ? { 'data-destructive': 'true' } : {}) }, label);
+          b.disabled = !cmd.enabled;
+          if (!cmd.enabled && cmd.reason) b.title = cmd.reason;
+          return b;
+        }),
+      );
     }
-    el.replaceChildren(root);
-    if (focusKey) {
-      const [attr, value] = focusKey;
-      const again = [...root.querySelectorAll<HTMLElement>(`[${attr}]`)].find((n) => n.getAttribute(attr) === value);
-      again?.focus();
+
+    // messages: rebuilt (and so re-announced) only when they differ
+    const ms = model.state().messages;
+    const msig = JSON.stringify(ms.map((m) => [m.kind, m.text, m.fix ?? '']));
+    if (msig !== messageSig) {
+      messageSig = msig;
+      messagesEl.replaceChildren(...ms.map((m) => make('p', { 'data-message': m.kind }, m.fix ? `${m.text} (${m.fix})` : m.text)));
+    }
+
+    // rows: rebuilt only when the items, their chips, the layout or the order change
+    const key = `${layout}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
+    const active = doc.activeElement;
+    const focusId = active && content.contains(active) ? active.getAttribute('data-row-select') : null;
+    const focusIndex = focusId === null ? -1 : boxes().findIndex((b) => b.getAttribute('data-row-select') === focusId);
+    if (key !== structure) {
+      structure = key;
+      if (rows.length === 0) {
+        content.replaceChildren(make('p', { 'data-empty': '' }, 'Nothing to show here.'));
+      } else if (layout === 'table') {
+        const table = make('table', { 'data-layout-table': '', 'aria-label': 'Items' });
+        const head = make('thead');
+        const hr = make('tr');
+        for (const h of ['Select', 'Item', 'Tags']) hr.append(make('th', { scope: 'col' }, h));
+        head.append(hr);
+        const body = make('tbody');
+        for (const row of rows) {
+          const tr = make('tr', { 'data-id': row.id });
+          const c1 = make('td');
+          c1.append(checkbox(row));
+          const c3 = make('td');
+          c3.append(chips(row));
+          tr.append(c1, make('td', { 'data-title': '' }, row.label), c3);
+          body.append(tr);
+        }
+        table.append(head, body);
+        content.replaceChildren(table);
+      } else {
+        const list = make('ul', layout === 'cards' ? { 'data-layout-cards': '' } : { 'data-layout-list': '' });
+        for (const row of rows) {
+          const li = make('li', { 'data-id': row.id });
+          li.append(checkbox(row), make('span', { 'data-title': '' }, row.label), chips(row));
+          list.append(li);
+        }
+        content.replaceChildren(list);
+      }
+    }
+    // selection state, in place
+    for (const row of rows) {
+      const tr = rowOf(row.id);
+      if (!tr) continue;
+      const b = tr.querySelector('input[data-row-select]') as HTMLInputElement | null;
+      if (b && b.checked !== row.selected) b.checked = row.selected;
+      if (row.selected) tr.setAttribute('data-selected', 'true');
+      else tr.removeAttribute('data-selected');
+    }
+    syncTabStop(focusId !== null ? boxes().find((b) => b.getAttribute('data-row-select') === focusId) : null);
+
+    // focus: the same control if it is still there and enabled, else its neighbour
+    if (focusId !== null && doc.activeElement !== boxes().find((b) => b.getAttribute('data-row-select') === focusId)) {
+      const all = boxes();
+      (all.find((b) => b.getAttribute('data-row-select') === focusId) ?? all[Math.min(Math.max(focusIndex, 0), all.length - 1)] ?? header).focus();
+    }
+    if (focusedCommand !== null) {
+      const again = [...buttons.querySelectorAll<HTMLButtonElement>('button[data-command]')].find((b) => b.getAttribute('data-command') === focusedCommand);
+      if (again && !again.disabled) again.focus();
+      else if (doc.activeElement === doc.body || !el.contains(doc.activeElement)) (boxes()[0] ?? header).focus();
     }
   };
 
+  const enabled = (id: string): boolean => model.commands().some((c) => c.id === id && c.enabled);
+
   const onClick = (event: Event): void => {
     const target = event.target as Element | null;
-    if (!alive || !target) return;
+    if (!alive || !target || typeof target.closest !== 'function') return;
     const box = target.closest('input[data-row-select]');
     if (box) {
-      run('select', { ids: [box.getAttribute('data-row-select')], how: 'toggle' });
+      model.dispatch('select', { ids: [box.getAttribute('data-row-select')], how: 'toggle' });
       return;
     }
     if (target.closest('input[data-select-header]')) {
-      const s = model.selection();
-      if (s.header === 'all') run('clear-selection');
-      else run('select', { ids: model.items().map((r) => r.id), how: 'replace' });
+      const shown = model.items();
+      // act on the rows shown: a selection the filter hides is left alone
+      if (model.selection().header === 'all') model.dispatch('select', { ids: shown.map((r) => r.id), how: 'toggle' });
+      else model.dispatch('select', { ids: shown.map((r) => r.id), how: 'add' });
       return;
     }
     const button = target.closest('button[data-command]');
     if (button && !(button as HTMLButtonElement).disabled) {
       const id = button.getAttribute('data-command')!;
       if (id === 'create-item') {
-        const input = el.querySelector<HTMLInputElement>('input[data-new-title]');
-        const title = (input?.value ?? '').trim();
-        typedTitle = '';
-        run('create-item', { record: { title: title || 'Untitled' } });
-      } else run(id);
+        const title = titleInput.value.trim();
+        const result = model.dispatch('create-item', { record: newRecord(title || 'Untitled') });
+        if (result.ok) {
+          typedTitle = '';
+          titleInput.value = '';
+        }
+      } else model.dispatch(id);
     }
   };
+  titleInput.addEventListener('input', () => (typedTitle = titleInput.value));
+
   const onKeydown = (event: Event): void => {
     const e = event as KeyboardEvent;
-    if (!alive) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
-      e.preventDefault();
-      run('select-all');
+    if (!alive || typeof e.key !== 'string' || e.isComposing) return;
+    const inText = isTextTarget(e.target);
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'a' && !inText) {
+      if (enabled('select-all')) {
+        e.preventDefault();
+        model.dispatch('select-all');
+      }
       return;
     }
-    if (e.key === 'Escape') {
-      run('clear-selection');
+    if (mod && e.key.toLowerCase() === 'z' && !inText) {
+      if (enabled('revert')) {
+        e.preventDefault();
+        model.dispatch('revert');
+      }
       return;
     }
-    const boxes = [...el.querySelectorAll<HTMLInputElement>('input[data-row-select]')];
-    const at = boxes.indexOf(e.target as HTMLInputElement);
+    if (e.key === 'Escape' && !inText) {
+      if (enabled('clear-selection')) model.dispatch('clear-selection');
+      return;
+    }
+    const all = boxes();
+    const at = all.indexOf(e.target as HTMLInputElement);
     if (at < 0) return;
-    const to = e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? boxes.length - 1 : undefined;
-    if (to !== undefined && boxes[Math.max(0, Math.min(boxes.length - 1, to))]) {
-      e.preventDefault();
-      boxes[Math.max(0, Math.min(boxes.length - 1, to))]!.focus();
+    const to = e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : undefined;
+    if (to !== undefined) {
+      const next = all[Math.max(0, Math.min(all.length - 1, to))];
+      if (next) {
+        e.preventDefault();
+        syncTabStop(next);
+        next.focus();
+      }
     }
   };
 
+  // first draw before anything is attached: if it throws, nothing is left listening
+  draw();
+  el.replaceChildren(root);
+  titleInput.value = typedTitle;
+  draw();
   el.addEventListener('click', onClick);
   el.addEventListener('keydown', onKeydown);
   const off = model.subscribe(draw);
-  draw();
-  return {
+  const handle: LayoutHandle = {
     destroy() {
+      if (!alive) return;
       alive = false;
       off();
       el.removeEventListener('click', onClick);
       el.removeEventListener('keydown', onKeydown);
       el.replaceChildren();
+      if (mounted.get(el) === handle) mounted.delete(el);
     },
   };
+  mounted.set(el, handle);
+  return handle;
 }

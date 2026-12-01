@@ -92,7 +92,7 @@ for (const layout of ['table', 'list', 'cards'] as const) {
 
 describe('the layout DOM itself', () => {
   it('draws the right element for each layout, labelled for assistive tech', () => {
-    expect(layoutDriver('table').el.querySelector('table[role="grid"]')).not.toBeNull();
+    expect(layoutDriver('table').el.querySelector('table[data-layout-table]')).not.toBeNull();
     expect(layoutDriver('list').el.querySelector('ul[data-layout-list]')).not.toBeNull();
     expect(layoutDriver('cards').el.querySelector('ul[data-layout-cards]')).not.toBeNull();
     const live = layoutDriver('table').el.querySelector('[data-live]')!;
@@ -122,7 +122,6 @@ describe('the layout DOM itself', () => {
     d.select(['a']);
     const header = () => d.el.querySelector('input[data-select-header]') as HTMLInputElement; // redrawn after each click
     expect(header().indeterminate).toBe(true);
-    expect(header().getAttribute('aria-checked')).toBe('mixed');
     click(header());
     expect(d.header()).toBe('all');
     click(header());

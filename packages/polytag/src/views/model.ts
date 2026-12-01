@@ -93,6 +93,8 @@ export interface CollectionPort<R extends object = Record<string, unknown>> {
   deleteItems(ids: readonly string[]): WriteResult;
   /** Undo a write; its own inverse (a redo) is in the result. */
   revert(inverse: unknown): WriteResult;
+  /** Vouch for an inverse this port made (the model otherwise takes back only inverses it handed out itself, so an app restoring its history after a reload says so here). */
+  isInverse?(inverse: unknown): boolean;
   /** Tell the model the data changed (someone else wrote). Returns how to stop listening. */
   subscribe?(listener: () => void): () => void;
 }
@@ -226,7 +228,21 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   let messages: readonly Message[] = [];
   let lastInverse: unknown;
   const listeners = new Set<() => void>();
-  const changed = (): void => listeners.forEach((l) => l());
+  // one listener that throws must not stop the others, nor lose the result of the write that caused the call
+  const changed = (): void =>
+    listeners.forEach((l) => {
+      try {
+        l();
+      } catch (error) {
+        console.error('polytag: a view listener threw', error);
+      }
+    });
+  /** Every inverse this model handed out: `revert` takes only these (or what the port vouches for). */
+  const issued = new WeakSet<object>();
+  const issue = (inverse: unknown): unknown => {
+    if (typeof inverse === 'object' && inverse !== null) issued.add(inverse);
+    return inverse;
+  };
 
   // ---- what is read from the port, once per change of the data ----
   let epoch = 0;
@@ -251,6 +267,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   };
   const stop = port.subscribe?.(() => {
     dataChanged();
+    lastInverse = undefined; // someone else wrote: a snapshot inverse would wipe their change
     changed();
   });
 
@@ -376,9 +393,10 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   const finish = (r: WriteResult, verb: string, extra: Message[] = []): CommandResult => {
     dataChanged();
     messages = [...messagesOf(r, verb), ...extra];
-    const inverse = wrote(r) ? r.inverse : undefined;
-    // the one thing `revert` takes back without being handed an inverse (the app's own history may keep more)
-    lastInverse = verb === 'Undo' ? undefined : (inverse ?? lastInverse);
+    const inverse = wrote(r) ? issue(r.inverse) : undefined;
+    // the one thing `revert` takes back without being handed an inverse (the app's own history may keep more);
+    // a failed Undo leaves it to try again
+    lastInverse = verb === 'Undo' ? (r.ok ? undefined : lastInverse) : (inverse ?? lastInverse);
     changed();
     return { ok: r.ok, messages, inverse };
   };
@@ -410,7 +428,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         failed.push(...r.failed);
         if (r.inverse !== undefined) redo.unshift(r.inverse);
       }
-      return { ok, succeeded: ok ? ['undo'] : [], failed, inverse: new Composite(redo) };
+      return { ok, succeeded: ok ? ['undo'] : [], failed, inverse: issue(new Composite(redo)) };
     }
     return safe('Undo', () => port.revert(inverse));
   };
@@ -530,8 +548,12 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         return finish(r, 'Delete');
       }
       case 'revert': {
-        const inverse = own(args, 'inverse') ?? lastInverse;
-        if (inverse === undefined) return refuse('nothing to undo');
+        const given = Object.hasOwn(args, 'inverse');
+        const inverse = given ? args.inverse : lastInverse;
+        if (inverse === undefined || inverse === null) return refuse('nothing to undo');
+        // an inverse is a capability: only one this model handed out, or one the port vouches for
+        const vouched = typeof inverse === 'object' && (issued.has(inverse) || port.isInverse?.(inverse) === true);
+        if (!vouched) return refuse('that is not something this view can undo');
         return finish(revert(inverse), 'Undo');
       }
       default:
@@ -571,6 +593,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     },
     refresh() {
       dataChanged();
+      lastInverse = undefined;
       changed();
     },
     dispose() {
