@@ -13,9 +13,9 @@ const click = (el: Element | null) => (el as HTMLElement).click();
 const texts = (root: Element, sel: string) => [...root.querySelectorAll(sel)].map((n) => n.textContent ?? '');
 
 /** The layout is driven through the DOM; the shell's concerns (scope, filter, inspector, links) go through the model. */
-function layoutDriver(layout: 'table' | 'list' | 'cards' | 'board'): ContractDriver & { el: HTMLElement; model: ViewModel<never> } {
+function layoutDriver(layout: 'table' | 'list' | 'cards' | 'board' | 'timeline'): ContractDriver & { el: HTMLElement; model: ViewModel<never> } {
   const base = lensOf('three-pane');
-  const view: ViewConfig = { ...base, layout: layout === 'table' ? { kind: 'table' } : layout === 'list' ? { kind: 'list' } : layout === 'board' ? { kind: 'board', groupBy: { family: 'status' }, multiValue: 'primary', showEmpty: true } : { kind: 'cards' } };
+  const view: ViewConfig = { ...base, layout: layout === 'table' ? { kind: 'table' } : layout === 'list' ? { kind: 'list' } : layout === 'board' ? { kind: 'board', groupBy: { family: 'status' }, multiValue: 'primary', showEmpty: true } : layout === 'timeline' ? { kind: 'timeline', startField: 'when' } : { kind: 'cards' } };
   const model = createViewModel(memoryPort(structuredClone(ITEMS), structuredClone(GROUPS)), view) as unknown as ViewModel<never>;
   const el = document.createElement('div');
   document.body.append(el);
@@ -86,7 +86,7 @@ function layoutDriver(layout: 'table' | 'list' | 'cards' | 'board'): ContractDri
 // Until then the driver runs those gestures (tagging, scope, filter, inspector) through the model's
 // commands and reads their effect from the DOM: M3 (inspector), M4, M5 and M9 therefore say nothing about
 // widgets, and the shell's own contract run (S4) is where they are met by real controls.
-for (const layout of ['table', 'list', 'cards', 'board'] as const) {
+for (const layout of ['table', 'list', 'cards', 'board', 'timeline'] as const) {
   describeViewContract(`layout DOM, ${layout}`, () => layoutDriver(layout));
 }
 
