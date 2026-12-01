@@ -15,7 +15,7 @@ const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'));
 /** The named runtime exports of each subpath. */
 const EXPECTED: Record<string, string[]> = {
   '.': [
-    'CONTAINS', 'DEFAULT_MAX_BYTES', 'FORMAT_DEFAULTS', 'applyImport', 'assess', 'compareOrder',
+    'CONTAINS', 'DEFAULT_MAX_BYTES', 'FORMAT_DEFAULTS', 'applyImport', 'assess', 'capabilitiesOf', 'compareOrder',
     'compatibility', 'contentHash', 'createGrammarRegistry', 'defaultEdgeId', 'defaultGrammars',
     'defaultIsMembership', 'defineGrammar', 'delimited', 'delimitedParams', 'detect', 'diffSpaces',
     'edgeHash', 'edgeIdMinter', 'edgeRows', 'edgeRowsParams', 'emptySpace', 'exceedsBytes', 'exportChoices',
