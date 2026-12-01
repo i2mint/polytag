@@ -31,6 +31,7 @@
  */
 
 import { PROFILES, resolveProfile } from '@zodal/groups-core';
+import { capabilitiesOf } from './capabilities.js';
 import { type CollectionSeed, toCollectionSeed } from './collection-seed.js';
 import type { Diagnostic } from './grammar.js';
 import { readText, type ReadOptions } from './io.js';
@@ -125,12 +126,6 @@ function violationsOf(space: SpaceSnapshot, profile: SpaceProfile): string[] {
   if (p.maxParentsPerItem === 1 && f.multiParentItems.length > 0) found.push('an item is in several groups');
   if (f.cycles.length > 0) found.push('its groups form a cycle');
   return [...new Set(found)];
-}
-
-/** The families of a space: its nodes that carry a family rule (`exclusive` when one tag per item). */
-function familiesOf(space: SpaceSnapshot | undefined): CollectionCapabilities['families'] {
-  const nodes = space?.nodes.filter((n) => n.family !== undefined) ?? [];
-  return nodes.length ? nodes.map((n) => ({ name: n.id, exclusive: n.family!.maxPerItem === 1 })) : undefined;
 }
 
 // ---- validation ---------------------------------------------------------------------------
@@ -242,8 +237,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
 
   const primary = spaces.groups ?? spaces[names[0]!];
   const caps: CollectionCapabilities = {
-    maxGroupsPerItem: primary ? resolveProfile(primary.profile).maxGroupsPerItem : null,
-    families: familiesOf(primary?.snapshot),
+    ...capabilitiesOf(Object.fromEntries(names.map((n) => [n, spaces[n]!.snapshot])), { profile: primary?.profile }),
     ...config.capabilities,
   };
   const viewMenu = availableViews(defaultViewMenu(), caps);
