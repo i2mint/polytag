@@ -2,5 +2,5 @@
   ".": { "source": "src/index.ts", "tagAware": true },
   "./formats": { "source": "src/formats/index.ts", "tests": ["tests/formats.test.ts"] },
   "./backends": { "source": "src/backends/index.ts", "tests": ["tests/backends.test.ts", "tests/registry.test.ts"] },
-  "./views": { "source": "src/views/index.ts", "tests": ["tests/views.test.ts", "tests/registry.test.ts", "tests/timeline.test.ts", "tests/view-contract.model.test.ts", "tests/view-model-review.test.ts"], "unguardedTests": ["tests/view-contract.layout.test.ts", "tests/layout-review.test.ts", "tests/timeline-dom.test.ts", "tests/timeline-review.test.ts"] }
+  "./views": { "source": "src/views/index.ts", "tests": ["tests/views.test.ts", "tests/registry.test.ts", "tests/timeline.test.ts", "tests/view-contract.model.test.ts", "tests/view-model-review.test.ts"], "unguardedTests": ["tests/board.test.ts", "tests/view-contract.layout.test.ts", "tests/layout-review.test.ts", "tests/timeline-dom.test.ts", "tests/timeline-review.test.ts"] }
 }

@@ -26,6 +26,7 @@
  * Tag-agnostic: no `@zodal/groups-*` import.
  */
 
+import { boardOf } from './board.js';
 import type { ItemRow, ViewModel } from './model.js';
 
 export interface RenderLayoutOptions<R extends object = Record<string, unknown>> {
@@ -94,6 +95,8 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
   const boxes = (): HTMLInputElement[] => [...content.querySelectorAll<HTMLInputElement>('input[data-row-select]')];
   const rowOf = (id: string): Element | undefined => [...content.querySelectorAll('[data-id]')].find((n) => n.getAttribute('data-id') === id);
 
+  const enabled = (id: string): boolean => model.commands().some((c) => c.id === id && c.enabled);
+
   let structure = '';
   let messageSig = '';
   let commandSig = '';
@@ -108,7 +111,8 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     if (!alive) return;
     const rows = model.items();
     const selection = model.selection();
-    const layout = model.view.layout.kind === 'table' || model.view.layout.kind === 'cards' ? model.view.layout.kind : 'list';
+    const kind = model.view.layout.kind;
+    const layout = kind === 'table' || kind === 'cards' || kind === 'board' ? kind : 'list';
     root.setAttribute('data-layout', layout);
 
     // live region: text only when it changes
@@ -143,7 +147,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     }
 
     // rows: rebuilt only when the items, their chips, the layout or the order change
-    const key = `${layout}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
+    const key = `${layout}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
     const active = doc.activeElement;
     const focusId = active && content.contains(active) ? active.getAttribute('data-row-select') : null;
     const focusIndex = focusId === null ? -1 : boxes().findIndex((b) => b.getAttribute('data-row-select') === focusId);
@@ -151,6 +155,27 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
       structure = key;
       if (rows.length === 0) {
         content.replaceChildren(make('p', { 'data-empty': '' }, 'Nothing to show here.'));
+      } else if (layout === 'board' && model.view.layout.kind === 'board') {
+        const cfg = model.view.layout;
+        const board = boardOf(rows, model.groups(), { family: cfg.groupBy.family, multiValue: cfg.multiValue, showEmpty: cfg.showEmpty });
+        const wrap = make('div', { 'data-layout-board': '' });
+        const column = (id: string, title: string, cards: readonly ItemRow<R>[], movable: boolean): HTMLElement => {
+          const col = make('section', { 'data-column': id });
+          col.append(make('h3', {}, `${title} (${cards.length})`));
+          if (movable) col.append(make('button', { type: 'button', 'data-move-to': id }, 'Move selected here'));
+          const ul = make('ul');
+          for (const row of cards) {
+            const li = make('li', { 'data-id': row.id });
+            li.append(checkbox(row), make('span', { 'data-title': '' }, row.label), chips(row));
+            ul.append(li);
+          }
+          col.append(ul);
+          return col;
+        };
+        for (const c of board.columns) wrap.append(column(c.id, c.label, c.cards, true));
+        wrap.append(column('(none)', `No ${cfg.groupBy.family}`, board.none, false));
+        if (board.conflicts.length) wrap.append(column('(conflict)', `Several ${cfg.groupBy.family} tags`, board.conflicts, false));
+        content.replaceChildren(wrap);
       } else if (layout === 'table') {
         const table = make('table', { 'data-layout-table': '', 'aria-label': 'Items' });
         const head = make('thead');
@@ -179,15 +204,18 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
         content.replaceChildren(list);
       }
     }
-    // selection state, in place
-    for (const row of rows) {
-      const tr = rowOf(row.id);
-      if (!tr) continue;
-      const b = tr.querySelector('input[data-row-select]') as HTMLInputElement | null;
+    // selection state, in place (a card may be on the board more than once)
+    const byId = new Map(rows.map((r) => [r.id, r] as const));
+    for (const node of content.querySelectorAll('[data-id]')) {
+      const row = byId.get(node.getAttribute('data-id')!);
+      if (!row) continue;
+      const b = node.querySelector('input[data-row-select]') as HTMLInputElement | null;
       if (b && b.checked !== row.selected) b.checked = row.selected;
-      if (row.selected) tr.setAttribute('data-selected', 'true');
-      else tr.removeAttribute('data-selected');
+      if (row.selected) node.setAttribute('data-selected', 'true');
+      else node.removeAttribute('data-selected');
     }
+    const movable = enabled('move-to-column');
+    for (const b of content.querySelectorAll<HTMLButtonElement>('button[data-move-to]')) b.disabled = !movable;
     syncTabStop(focusId !== null ? boxes().find((b) => b.getAttribute('data-row-select') === focusId) : null);
 
     // focus: the same control if it is still there and enabled, else its neighbour
@@ -202,8 +230,6 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     }
   };
 
-  const enabled = (id: string): boolean => model.commands().some((c) => c.id === id && c.enabled);
-
   const onClick = (event: Event): void => {
     const target = event.target as Element | null;
     if (!alive || !target || typeof target.closest !== 'function') return;
@@ -217,6 +243,11 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
       // act on the rows shown: a selection the filter hides is left alone
       if (model.selection().header === 'all') model.dispatch('select', { ids: shown.map((r) => r.id), how: 'toggle' });
       else model.dispatch('select', { ids: shown.map((r) => r.id), how: 'add' });
+      return;
+    }
+    const move = target.closest('button[data-move-to]');
+    if (move && !(move as HTMLButtonElement).disabled) {
+      model.dispatch('move-to-column', { group: move.getAttribute('data-move-to') });
       return;
     }
     const button = target.closest('button[data-command]');
