@@ -28,7 +28,7 @@
  */
 
 import { type TimelineEntry, type UndatedReason, timelineModel } from './timeline.js';
-import { type SavedView, type ViewConfig, SavedViewSchema } from './config.js';
+import { type SavedView, type SavedViewRecord, type TriageSource, type ViewConfig, SavedViewSchema, inlineSavedViews, resolveTriageSource } from './config.js';
 
 /** Where a membership comes from; only a static one can be removed from here. */
 export type MembershipKind = 'static' | 'smart' | 'inherited';
@@ -184,6 +184,8 @@ export interface TriageState<R extends object = Record<string, unknown>> {
   readonly queue: readonly ItemRow<R>[];
   readonly current?: ItemRow<R>;
   readonly remaining: number;
+  /** Why the queue is empty when it is the source's fault (a saved view that is not found, or that loops back on itself). */
+  readonly problem?: string;
   /** Items filed from the queue in this session (undo takes one back). */
   readonly done: number;
 }
@@ -220,6 +222,8 @@ export interface ViewModel<R extends object = Record<string, unknown>> {
   dispose(): void;
   /** The state a link or a saved view carries (the lens, the scope and the text filter). Never an id of a local record. */
   toSavedView(name: string): SavedView;
+  /** `toSavedView` for a share link: a saved-view reference is replaced by the text filter it stands for (throws if it cannot be resolved), so no local id leaves. */
+  toShareableView(name: string): SavedView;
   /** Take the scope and the text filter of a saved view; says in `state().messages` what it did not take. */
   applySavedView(saved: SavedView): void;
 }
@@ -227,6 +231,8 @@ export interface ViewModel<R extends object = Record<string, unknown>> {
 export interface ViewModelOptions {
   readonly scope?: Scope;
   readonly filterText?: string;
+  /** The saved views of this app, by their local id (a triage view can work through one). */
+  readonly savedViews?: (id: string) => SavedViewRecord | undefined;
 }
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
@@ -414,7 +420,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         ? (() => {
             const t = triage();
             return [
-              { id: 'triage-assign', label: 'File the current item under a tag', enabled: t.current !== undefined, ...(t.current ? {} : { reason: 'nothing to triage' }) },
+              { id: 'triage-assign', label: 'File the current item under a tag', enabled: t.current !== undefined, ...(t.current ? {} : { reason: t.problem ?? 'nothing to triage' }) },
               { id: 'triage-skip', label: 'Skip the current item', enabled: t.remaining > 1, ...(t.remaining > 1 ? {} : { reason: t.current ? 'it is the only one left' : 'nothing to triage' }), shortcut: 's' },
             ] as CommandInfo[];
           })()
@@ -697,12 +703,18 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     const needle = filterText.trim().toLowerCase();
     return !needle || `${row.label}\n${port.searchText?.(row.record) ?? ''}`.toLowerCase().includes(needle);
   };
+  const sourceText = (source: TriageSource): { text?: string; problem?: string } => resolveTriageSource(source, (id) => options.savedViews?.(id) as SavedViewRecord | undefined);
   const triage = (): TriageState<R> => {
+    const source: TriageSource = view.layout.kind === 'triage' ? view.layout.source : 'untagged';
+    const wanted = sourceText(source);
+    if (wanted.problem) return { queue: [], current: undefined, remaining: 0, done: doneIds.length, problem: wanted.problem };
+    const sourceNeedle = (wanted.text ?? '').trim().toLowerCase();
     const s = snapshot();
     const unfiled = s.records
       .filter((r) => !(s.chips.get(port.idOf(r)) ?? []).some(isStaticChip))
       .map((r): ItemRow<R> => ({ id: port.idOf(r), label: labelOf(r), record: r, chips: s.chips.get(port.idOf(r)) ?? [], selected: false }))
-      .filter(textMatches);
+      .filter(textMatches)
+      .filter((r) => !sourceNeedle || `${r.label}\n${port.searchText?.(r.record) ?? ''}`.toLowerCase().includes(sourceNeedle));
     const stillUnfiled = new Set(unfiled.map((r) => r.id));
     skipOrder = skipOrder.filter((i) => stillUnfiled.has(i)); // an item filed (by anyone) leaves the skipped; unfiled again it is at the front
     const skipped = new Set(skipOrder);
@@ -792,6 +804,10 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         ...(filterText ? { filter: { text: filterText } } : {}),
         ...(scopePart ? { scope: scopePart } : {}),
       });
+    },
+    toShareableView(name) {
+      const saved = (this as unknown as ViewModel<R>).toSavedView(name);
+      return { ...saved, viewConfig: inlineSavedViews(saved.viewConfig, (id) => options.savedViews?.(id)) };
     },
     applySavedView(saved) {
       const g = saved.scope?.group;

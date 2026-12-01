@@ -8,7 +8,7 @@
  */
 
 import { makeShareLink, readShareLink, unwrap, wrap, type ShareLink, type ShareLinkOptions } from 'holdall';
-import { SavedViewSchema, type SavedView } from './config.js';
+import { SavedViewSchema, namesSavedView, type SavedView } from './config.js';
 
 /** The envelope polytag writes: app `polytag`, kind `view`, schema version 1. */
 export const VIEW_ENVELOPE = Object.freeze({ app: 'polytag', kind: 'view', version: 1 });
@@ -25,6 +25,7 @@ export type ViewLinkOptions = Omit<ShareLinkOptions, 'part'>;
  */
 export function viewToLink(view: SavedView, baseUrl: string | URL, options: ViewLinkOptions = {}): ShareLink {
   const data = SavedViewSchema.parse(view);
+  if (namesSavedView(data.viewConfig)) throw new Error('a link cannot name a saved view by its local id: inline it first (inlineSavedViews)');
   const { savedAt: _omit, ...envelope } = wrap(data, VIEW_ENVELOPE);
   return makeShareLink(envelope, baseUrl, { key: VIEW_LINK_KEY, ...options, part: 'hash' });
 }
@@ -35,5 +36,8 @@ export function viewFromLink(
   { key = VIEW_LINK_KEY, maxBytes }: { key?: string; maxBytes?: number } = {},
 ): SavedView | null {
   const raw = readShareLink(url, { key, maxBytes, part: 'hash' });
-  return raw === null ? null : unwrap(raw, { ...VIEW_ENVELOPE, schema: SavedViewSchema });
+  if (raw === null) return null;
+  const view = unwrap(raw, { ...VIEW_ENVELOPE, schema: SavedViewSchema });
+  if (namesSavedView(view.viewConfig)) throw new Error('this link names a saved view by an id that is not yours to resolve; refused');
+  return view;
 }

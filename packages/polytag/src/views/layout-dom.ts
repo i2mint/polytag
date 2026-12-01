@@ -126,7 +126,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
 
     // live region: text only when it changes
     const triageNow = layout === 'triage' ? model.triage() : undefined;
-    const liveText = triageNow ? (triageNow.current ? `${triageNow.current.label}. ${triageNow.done} done, ${triageNow.remaining} left` : 'All filed. Nothing left to triage.') : selection.liveText;
+    const liveText = triageNow ? (triageNow.problem ? `Cannot triage: ${triageNow.problem}` : triageNow.current ? `${triageNow.current.label}. ${triageNow.done} done, ${triageNow.remaining} left` : 'All filed. Nothing left to triage.') : selection.liveText;
     if (live.textContent !== liveText) live.textContent = liveText;
     header.checked = selection.header === 'all';
     header.indeterminate = selection.header === 'some';
@@ -161,7 +161,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     const tri = layout === 'triage' ? model.triage() : undefined;
     const tl = layout === 'timeline' ? model.timeline() : undefined;
     const dateKey = tl ? `${tl.entries.map((e) => `${e.id}:${e.start}:${e.end}:${e.precision}:${e.approximate}:${e.relativeTo ?? ''}`).join(',')}|${tl.undated.map((u) => `${u.id}:${u.reason}`).join(',')}` : '';
-    const key = `${layout}|${dateKey}|${tri ? `${tri.current?.id ?? ''}\u0000${tri.current?.label ?? ''}|${tri.remaining}|${tri.done}|${model.commands().find((c) => c.id === 'revert')?.enabled}` : ''}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
+    const key = `${layout}|${dateKey}|${tri ? `${tri.problem ?? ''}|${tri.current?.id ?? ''}\u0000${tri.current?.label ?? ''}|${tri.remaining}|${tri.done}|${model.commands().find((c) => c.id === 'revert')?.enabled}` : ''}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
     const active = doc.activeElement;
     const focusAttr = active && content.contains(active) ? (['data-triage-assign', 'data-triage-skip', 'data-move-to'] as const).map((a) => [a, active.getAttribute(a)] as const).find(([, v]) => v !== null) : undefined;
     const focusId = active && content.contains(active) ? active.getAttribute('data-row-select') : null;
@@ -171,7 +171,8 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     if (key !== structure) {
       structure = key;
       if (tri) {
-        if (!tri.current) content.replaceChildren(make('p', { 'data-empty': '', tabindex: '-1' }, 'All filed. Nothing left to triage.'));
+        if (tri.problem) content.replaceChildren(make('p', { 'data-problem': '', role: 'alert', tabindex: '-1' }, `Cannot triage: ${tri.problem}`));
+        else if (!tri.current) content.replaceChildren(make('p', { 'data-empty': '', tabindex: '-1' }, 'All filed. Nothing left to triage.'));
         else {
           const card = make('article', { 'data-triage-current': '', 'data-id': tri.current.id, tabindex: '-1' });
           card.append(make('h3', { 'data-title': '' }, tri.current.label));
