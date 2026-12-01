@@ -21,5 +21,6 @@ export * from './menu.js';
 export * from './link.js';
 export * from './layout-dom.js';
 export * from './model.js';
+export * from './shell-dom.js';
 export * from './timeline.js';
 export * from './timeline-dom.js';
