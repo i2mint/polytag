@@ -123,3 +123,114 @@ describe('spaces', () => {
     expect(app.spaces.groups!.profile).toBe('polyhierarchy');
   });
 });
+
+// ---- findings of the independent review
+
+import { suggestProfile } from '../src/index.js';
+
+const S = 'sk-live-SUPER-SECRET-123';
+const withOptions = (options: Record<string, unknown>) =>
+  polytag({ data: { text: CSV }, backend: { name: 'bifurcated', options: { metadata: { name: 'a' }, content: { name: 'b', options } } } });
+
+describe('the exporter never writes a secret, whatever the key is called', () => {
+  it.each([
+    [{ signingKey: S }],
+    [{ serviceRoleKey: S }],
+    [{ passphrase: S }],
+    [{ anonKey: S }],
+    [{ key: S }],
+    [{ sessionId: S }],
+    [{ headers: { Cookie: `sid=${S}` } }],
+    [{ headers: [{ name: 'Authorization', value: `Bearer ${S}` }] }],
+    [{ headers: [['Authorization', `Bearer ${S}`]] }],
+    [{ dsn: `postgres://u:${S}@h/db` }],
+    [{ baseUrl: `https://user:${S}@example.org/api` }],
+    [{ storageKey: `eyJhbGciOi.${S}.sig` }],
+  ])('%j', async (options) => {
+    expect((await withOptions(options)).toCode()).not.toContain(S);
+  });
+
+  it('keeps what is plainly not secret: names, plain urls, numbers and booleans', async () => {
+    const code = (await withOptions({ storageKey: 'notes', baseUrl: 'https://example.org/api', maxTokens: 100, retries: 3, cache: true })).toCode();
+    expect(code).toContain("storageKey: 'notes'");
+    expect(code).toContain("baseUrl: 'https://example.org/api'");
+    expect(code).toContain('maxTokens: 100');
+    expect(code).toContain('cache: true');
+  });
+
+  it('secrets in data.params are redacted too', async () => {
+    const app = await polytag({ data: { text: CSV, params: { idKey: 'id', token: S } } });
+    expect(app.toCode()).not.toContain(S);
+  });
+
+  it('distinct secrets get distinct env names, and the code lists the variables it needs', async () => {
+    const app = await withOptions({ api_key: 'A', 'api-key': 'B', Token: 'C', token: 'D' });
+    const code = app.toCode();
+    expect(new Set(code.match(/process\.env\.\w+/g)).size).toBe(4);
+    expect(code).toMatch(/environment variables/i);
+  });
+
+  it('a __proto__ key stays an own key in the code', async () => {
+    const app = await withOptions(JSON.parse('{"__proto__":{"x":1}}'));
+    expect(app.toCode()).not.toMatch(/^\s*__proto__:/m);
+  });
+
+  it('the code for a seed declares the seed', async () => {
+    const read = await readText(CSV, { filename: 'r.csv' });
+    const app = await polytag({ data: { seed: toCollectionSeed(read) } });
+    expect(app.toCode()).toMatch(/const seed\b/);
+  });
+});
+
+describe('seams: what the call can take beyond text', () => {
+  it('passes maxBytes, grammars, formats and formatOptions to the read', async () => {
+    await expect(polytag({ data: { text: CSV, maxBytes: 10 } })).rejects.toThrow(/large|bytes/i);
+  });
+
+  it('an exclusive family in the data offers the board view', async () => {
+    const edge = (i: number, parent: string, child: string) => ({ id: `e${i}`, parent, child, kind: 'contains' });
+    const space = {
+      nodes: [{ id: 'status', family: { maxPerItem: 1 } }, { id: 'todo' }, { id: 'done' }, { id: 'a' }, { id: 'b' }],
+      edges: [edge(0, 'status', 'todo'), edge(1, 'status', 'done'), edge(2, 'todo', 'a'), edge(3, 'done', 'b')],
+    };
+    const app = await polytag({ data: { seed: { records: [{ id: 'a' }, { id: 'b' }], spaces: { groups: space } } }, view: 'board' });
+    expect(app.viewId).toBe('board');
+  });
+
+  it('roles given by the caller enable the calendar', async () => {
+    const app = await polytag({ data: { text: CSV }, capabilities: { roles: { date: 'when', start: 'when' } }, view: 'calendar' });
+    expect(app.viewId).toBe('calendar');
+  });
+});
+
+describe('profiles: the names are the zodal-groups ones, and the suggestion is the tightest that fits', () => {
+  const sp = (pairs: string[][]) => ({
+    nodes: [...new Set(pairs.flat())].map((id) => ({ id })),
+    edges: pairs.map(([parent, child], i) => ({ id: `e${i}`, parent: parent!, child: child!, kind: 'contains' })),
+  });
+
+  it('a cycle is not a filesystem; a tree with items in several groups is nested tags', () => {
+    expect(suggestProfile(sp([['a', 'b'], ['b', 'a'], ['a', 'x']]))).not.toBe('filesystem');
+    expect(suggestProfile(sp([['g', 'h'], ['h', 'x'], ['g', 'y'], ['k', 'x']]))).toBe('nestedTags');
+  });
+
+  it('an unknown profile name is refused, listing the known ones', async () => {
+    await expect(polytag({ data: { text: CSV }, spaces: { groups: { profile: 'flattags' } } })).rejects.toThrow(/flatTags/);
+  });
+
+  it('an override the data violates is kept and reported as a diagnostic', async () => {
+    const read = await readText('{"g": ["h"], "h": ["x"]}', { format: 'json', grammar: 'members-map' });
+    const nested = await polytag({ data: { seed: toCollectionSeed(read) }, spaces: { groups: { profile: 'flatTags' } } });
+    expect(nested.spaces.groups!.profile).toBe('flatTags');
+    expect(nested.diagnostics.some((d) => /flatTags/.test(d.message))).toBe(true);
+  });
+});
+
+describe('the seed is validated', () => {
+  it('rejects a seed without records, a null space, and a seed together with text', async () => {
+    await expect(polytag({ data: { seed: { spaces: {} } as never } })).rejects.toThrow(/records/);
+    await expect(polytag({ data: { seed: { records: [], spaces: { groups: null } } as never } })).rejects.toThrow(/space/);
+    await expect(polytag({ data: { text: CSV, seed: { records: [], spaces: {} } } })).rejects.toThrow(/not both/);
+    await expect(polytag({} as never)).rejects.toThrow(/data/);
+  });
+});

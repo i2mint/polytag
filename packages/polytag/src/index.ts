@@ -116,6 +116,6 @@ export {
   type PolytagSpace,
   type SpaceConfig,
   type SpaceProfile,
-  inferProfile,
   polytag,
+  suggestProfile,
 } from './facade.js';
