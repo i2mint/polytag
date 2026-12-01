@@ -1,0 +1,22 @@
+# ADR 0002 — The view model, the collection port and the view contract
+
+*Status: accepted · 2026-12-01 · issue: [i2mint/polytag#3](https://github.com/i2mint/polytag/issues/3), slice S1*
+
+## Context
+
+Eight default views (three-pane, file manager, gallery, faceted, triage, board, Miller columns, calendar and timeline) share one set of behaviours: memberships are shown, selection has a header and a count, tagging is tri-state, violations are messages, create happens in scope, remove is not delete, undo works, every gesture is a command, the unfiled items are reachable, and the lens round-trips through a link. Writing that once per renderer would let the renderers drift.
+
+## Decision
+
+1. **One headless `ViewModel`** (`polytag/views`, tag-agnostic) holds what a lens does not: scope, text filter, selection, messages. The layouts differ only in how they project the model's rows (table, list and cards are the same rows; board, calendar, timeline and triage are later projections).
+2. **A tag-agnostic `CollectionPort`** is the model's whole view of the data: items, memberships as chips, groups (with an optional family and a smart flag), and writes that return what succeeded, what failed and why (worded for a person, with a fix when there is one), and an opaque inverse. A groups-collection adapter, an in-memory port and anything else fill it. The model never imports `@zodal/groups-*`.
+3. **Everything a user does is a command** shaped like acture's `CommandRecord` (`id`, `label`, `enabled`, `reason`, `destructive`, `shortcut`), run with `dispatch(id, args)`. Undo is the app's history running the `revert` command on the inverse a command returned; the model keeps no stack. `remove-from-scope` (enabled only inside a static group) and `delete` (destructive) are different commands.
+4. **Scopes**: everything, Unfiled (always present) and each group. The two non-group scopes have ids `(all)` and `(unfiled)`.
+5. **Selection** is an id set or "everything matching" (a query that follows the scope and filter), with a header over the rows shown, a count, and text for a screen reader. The lens's `selectionAcrossFilter` decides whether a filter that hides selected items drops them (`drop`) or keeps and counts them (`keep-visible`). A scope change clears the selection.
+6. **The lens round-trips through a link** as a `SavedView` (the lens, the scope group and the text filter), never with a local record id.
+7. **The 12-point contract is one parametrised test** (`tests/contract/view-contract.ts`): a driver turns "do this gesture, read that state" into model calls or DOM events. A point a driver does not meet yet is listed as `pending` and runs as an expected failure, so a renderer cannot claim a point it does not meet, and the run goes red when a pending point starts to pass.
+
+## Consequences
+
+- Later slices add layouts (board, calendar, timeline, triage), the layout DOM, the tag-aware derivation of capabilities and a `polytag/vanilla` subpath, each run through the same contract.
+- The port is the extraction candidate for zodal: it is small, tag-agnostic and has no dependency.
