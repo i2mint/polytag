@@ -3,6 +3,6 @@
   "./views": {
     "source": "src/views/index.ts",
     "tests": ["tests/views.test.ts", "tests/wrongly-listed.test.ts", "tests/listed-imports-groups.test.ts"],
-    "unguardedTests": ["tests/dom-unguarded.test.ts", "tests/dom-unguarded-wrong.test.ts"]
+    "unguardedTests": ["tests/dom-unguarded.test.ts", "tests/dom-unguarded-wrong.test.ts", "tests/dom-unguarded-noheader.test.ts", "tests/dom-unguarded-missing.test.ts"]
   }
 }

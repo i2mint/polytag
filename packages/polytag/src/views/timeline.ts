@@ -36,11 +36,13 @@ const utc = (y: number, m: number, d: number): number => {
   return date.getTime();
 };
 const DAY_MS = 86_400_000;
+/** The furthest a `Date` can reach, either side of the epoch. */
+const MAX_MS = 8.64e15;
 
 /** Read a time. `undefined` when it cannot be read or names an impossible date. */
 export function parseTime(value: unknown): ParsedTime | undefined {
-  if (value instanceof Date) return Number.isFinite(value.getTime()) ? { kind: 'interval', start: value.getTime(), end: value.getTime(), precision: 'instant', approximate: false } : undefined;
-  if (typeof value === 'number') return Number.isFinite(value) ? { kind: 'interval', start: value, end: value, precision: 'instant', approximate: false } : undefined;
+  if (value instanceof Date) value = value.getTime();
+  if (typeof value === 'number') return Math.abs(value) <= MAX_MS ? { kind: 'interval', start: value, end: value, precision: 'instant', approximate: false } : undefined;
   if (typeof value !== 'string') return undefined;
   let text = value.trim();
   const rel = RELATIVE.exec(text);
@@ -122,10 +124,22 @@ export interface TimelineModel<T = Record<string, unknown>> {
   readonly lanes: readonly { readonly name: string; readonly entries: readonly TimelineEntry<T>[] }[];
 }
 
-const newestFirst = <T>(a: TimelineEntry<T>, b: TimelineEntry<T>): number =>
-  b.start - a.start || b.end - a.end || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+/** An entry with the position it was given among its neighbours (`order`: after a reference is +1, before is -1, chains add up). */
+type Ranked<T> = TimelineEntry<T> & { readonly order: number };
 
-/** Place items on the axis. Throws when an item has no string id. */
+const newestFirst = <T>(a: Ranked<T>, b: Ranked<T>): number =>
+  b.start - a.start || b.end - a.end || b.order - a.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** The lanes of an item as a list of strings: a lone string is one lane, anything unusable is none. */
+export function lanesOf<T>(laneOf: ((item: T) => unknown) | undefined, item: T): string[] {
+  if (!laneOf) return [];
+  const r = laneOf(item);
+  if (typeof r === 'string') return r === '' ? [] : [r];
+  if (!Array.isArray(r)) return [];
+  return [...new Set(r.filter((x) => x !== null && x !== undefined && x !== '').map((x) => String(x)))];
+}
+
+/** Place items on the axis. Throws when an item has no string id, or two share one. */
 export function timelineModel<T extends object = Record<string, unknown>>(items: readonly T[], options: TimelineModelOptions<T>): TimelineModel<T> {
   const { startField, endField, idField = 'id', laneOf } = options;
   const idOf = (item: T): string => {
@@ -133,14 +147,23 @@ export function timelineModel<T extends object = Record<string, unknown>>(items:
     if (typeof id !== 'string' || id === '') throw new Error(`every item needs a string \`${idField}\`; got ${JSON.stringify(id)}`);
     return id;
   };
-  const placed = new Map<string, TimelineEntry<T>>();
+  const seen = new Set<string>();
+  for (const item of items) {
+    const id = idOf(item);
+    if (seen.has(id)) throw new Error(`duplicate id ${JSON.stringify(id)}: every item needs its own \`${idField}\``);
+    seen.add(id);
+  }
+  const placed = new Map<string, Ranked<T>>();
   const undated = new Map<string, UndatedEntry<T>>();
-  const pending: { id: string; item: T; parsed: Extract<ParsedTime, { kind: 'after' | 'before' }> }[] = [];
+  type Pending = { id: string; item: T; parsed: Extract<ParsedTime, { kind: 'after' | 'before' }>; end?: Extract<ParsedTime, { kind: 'interval' }> };
+  const waiting = new Map<string, Pending[]>();
+  const fieldOf = (item: T, name: string | undefined): unknown => (name ? (item as Record<string, unknown>)[name] : undefined);
+  const blank = (v: unknown): boolean => v === undefined || v === null || v === '';
 
   for (const item of items) {
     const id = idOf(item);
-    const raw = (item as Record<string, unknown>)[startField];
-    if (raw === undefined || raw === null || raw === '') {
+    const raw = fieldOf(item, startField);
+    if (blank(raw)) {
       undated.set(id, { id, item, reason: 'missing' });
       continue;
     }
@@ -149,50 +172,64 @@ export function timelineModel<T extends object = Record<string, unknown>>(items:
       undated.set(id, { id, item, reason: 'unparseable' });
       continue;
     }
-    if (start.kind !== 'interval') {
-      pending.push({ id, item, parsed: start });
+    const endRaw = fieldOf(item, endField);
+    const parsedEnd = blank(endRaw) ? undefined : parseTime(endRaw);
+    if (!blank(endRaw) && (!parsedEnd || parsedEnd.kind !== 'interval' || (start.kind === 'interval' && parsedEnd.end < start.start))) {
+      undated.set(id, { id, item, reason: 'unparseable' });
       continue;
     }
-    let end = start.end;
-    let endPrecision: TimePrecision | undefined;
-    let approximate = start.approximate;
-    let span = false;
-    const endRaw = endField ? (item as Record<string, unknown>)[endField] : undefined;
-    if (endRaw !== undefined && endRaw !== null && endRaw !== '') {
-      const parsedEnd = parseTime(endRaw);
-      if (!parsedEnd || parsedEnd.kind !== 'interval' || parsedEnd.end < start.start) {
-        undated.set(id, { id, item, reason: 'unparseable' });
-        continue;
-      }
-      end = parsedEnd.end;
-      endPrecision = parsedEnd.precision;
-      approximate = approximate || parsedEnd.approximate;
-      span = true;
+    const end = parsedEnd as Extract<ParsedTime, { kind: 'interval' }> | undefined;
+    if (start.kind !== 'interval') {
+      waiting.set(start.ref, [...(waiting.get(start.ref) ?? []), { id, item, parsed: start, end }]);
+      continue;
     }
-    placed.set(id, { id, item, start: start.start, end, precision: start.precision, endPrecision, span, approximate });
+    placed.set(id, {
+      id,
+      item,
+      start: start.start,
+      end: end ? end.end : start.end,
+      precision: start.precision,
+      endPrecision: end?.precision,
+      span: end !== undefined,
+      approximate: start.approximate || Boolean(end?.approximate),
+      order: 0,
+    });
   }
 
-  // `after` / `before`: place against an item already on the axis, until nothing more resolves
-  let progress = true;
-  while (pending.length && progress) {
-    progress = false;
-    for (let i = pending.length - 1; i >= 0; i--) {
-      const p = pending[i]!;
-      const ref = placed.get(p.parsed.ref);
-      if (!ref) continue;
+  // `after` / `before`: place each against its reference as soon as that is on the axis (one pass over the dependents)
+  const queue = [...placed.keys()];
+  for (let i = 0; i < queue.length; i++) {
+    const ref = placed.get(queue[i]!)!;
+    for (const p of waiting.get(ref.id) ?? []) {
       const at = p.parsed.kind === 'after' ? ref.end : ref.start;
-      placed.set(p.id, { id: p.id, item: p.item, start: at, end: at, precision: 'instant', span: false, approximate: true, relativeTo: ref.id, relation: p.parsed.kind });
-      pending.splice(i, 1);
-      progress = true;
+      placed.set(p.id, {
+        id: p.id,
+        item: p.item,
+        start: at,
+        end: p.end ? Math.max(at, p.end.end) : at,
+        precision: 'instant',
+        endPrecision: p.end?.precision,
+        span: p.end !== undefined,
+        approximate: true,
+        relativeTo: ref.id,
+        relation: p.parsed.kind,
+        order: ref.order + (p.parsed.kind === 'after' ? 1 : -1),
+      });
+      queue.push(p.id);
     }
+    waiting.delete(ref.id);
   }
-  for (const p of pending) undated.set(p.id, { id: p.id, item: p.item, reason: 'unresolved-reference' });
+  for (const list of waiting.values()) for (const p of list) undated.set(p.id, { id: p.id, item: p.item, reason: 'unresolved-reference' });
 
   const entries = [...placed.values()].sort(newestFirst);
   const byLane = new Map<string, TimelineEntry<T>[]>();
   if (laneOf) {
     for (const entry of entries) {
-      for (const lane of new Set(laneOf(entry.item))) byLane.set(lane, [...(byLane.get(lane) ?? []), entry]);
+      for (const lane of lanesOf(laneOf, entry.item)) {
+        const list = byLane.get(lane);
+        if (list) list.push(entry);
+        else byLane.set(lane, [entry]);
+      }
     }
   }
   return {
@@ -202,21 +239,44 @@ export function timelineModel<T extends object = Record<string, unknown>>(items:
   };
 }
 
-const DAY_FORMAT = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
-const MONTH_FORMAT = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', month: 'long', year: 'numeric' });
+const format = (extra: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', ...extra });
+const DAY_FORMAT = format({ day: 'numeric', month: 'long', year: 'numeric' });
+const MONTH_FORMAT = format({ month: 'long', year: 'numeric' });
+// before year 1 the era is shown (Intl drops it otherwise, and a BCE date would read as CE)
+const DAY_FORMAT_ERA = format({ day: 'numeric', month: 'long', year: 'numeric', era: 'short' });
+const MONTH_FORMAT_ERA = format({ month: 'long', year: 'numeric', era: 'short' });
 const pad = (n: number): string => String(n).padStart(2, '0');
 
 function formatAt(ms: number, precision: TimePrecision): string {
   const d = new Date(ms);
+  const bce = d.getUTCFullYear() < 1;
   switch (precision) {
     case 'year':
-      return String(d.getUTCFullYear());
+      return bce ? `${1 - d.getUTCFullYear()} BCE` : String(d.getUTCFullYear());
     case 'month':
-      return MONTH_FORMAT.format(d);
+      return (bce ? MONTH_FORMAT_ERA : MONTH_FORMAT).format(d);
     case 'day':
-      return DAY_FORMAT.format(d);
+      return (bce ? DAY_FORMAT_ERA : DAY_FORMAT).format(d);
     default:
-      return `${DAY_FORMAT.format(d)}, ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+      return `${(bce ? DAY_FORMAT_ERA : DAY_FORMAT).format(d)}, ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+  }
+}
+
+/** The value of an HTML `datetime` attribute as exact as the time is (`2019`, `2019-05`, `2019-05-03`, a full instant), or `undefined` outside years 0000-9999. */
+export function datetimeAttr(entry: Pick<TimelineEntry, 'start' | 'precision'>): string | undefined {
+  const d = new Date(entry.start);
+  const year = d.getUTCFullYear();
+  if (!(year >= 0 && year <= 9999)) return undefined;
+  const iso = d.toISOString();
+  switch (entry.precision) {
+    case 'year':
+      return iso.slice(0, 4);
+    case 'month':
+      return iso.slice(0, 7);
+    case 'day':
+      return iso.slice(0, 10);
+    default:
+      return iso;
   }
 }
 

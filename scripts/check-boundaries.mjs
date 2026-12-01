@@ -570,7 +570,15 @@ async function unlistedTestErrors(packageDir, subpaths, tagAwareFiles, { absWork
     .map((f) => toPosix(join('tests', String(f))))
     .filter((f) => /\.test\.[cm]?[jt]sx?$/.test(f) && !f.startsWith('tests/agnostic/'))
     .sort();
-  const errors = [];
+  // Only a DOM test may skip the runtime guard, and the entry must exist (a typo would otherwise exempt nothing and say nothing).
+  const unguarded = [...new Set(Object.values(subpaths).filter((s) => !s.tagAware).flatMap((s) => s.unguardedTests ?? []))];
+  const errors = unguarded.flatMap((t) => {
+    const file = join(packageDir, t);
+    if (!existsSync(file)) return [`subpaths.json lists ${t} in unguardedTests, but it does not exist`];
+    return /@vitest-environment\s+(jsdom|happy-dom)/.test(readFileSync(file, 'utf8').slice(0, 400))
+      ? []
+      : [`${t} is in unguardedTests but is not a DOM test (no "// @vitest-environment jsdom" header): only a DOM test may skip the runtime guard`];
+  });
   for (const test of tests) {
     const { metafile } = await bundleGraph(join(packageDir, test), { absWorkingDir, nodePaths, external: true });
     const reached = Object.keys(metafile.inputs).map((path) => realpathOr(resolve(absWorkingDir, path))).filter(own);

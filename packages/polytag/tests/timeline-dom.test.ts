@@ -39,14 +39,13 @@ describe('renderTimeline: a vertical list, newest first', () => {
     expect(el.querySelector('[data-id="h"]')!.textContent).toContain('<img');
   });
 
-  it('reports the item id on selection, by click and by keyboard, and marks the selected one', () => {
+  it('reports the item id on selection and marks the selected control (cards are real buttons, so the keyboard works)', () => {
     const { el, onSelect } = mount();
     (el.querySelector('[data-id="a"] button') as HTMLButtonElement).click();
     expect(onSelect).toHaveBeenCalledWith('a');
-    expect(el.querySelector('[data-id="a"]')!.getAttribute('aria-current')).toBe('true');
-    (el.querySelector('[data-id="b"] button') as HTMLButtonElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    // a real button turns Enter into a click; jsdom does not, so the handler must not double-fire on a click
     expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('[data-id="a"] button')!.getAttribute('aria-current')).toBe('true');
+    expect(el.querySelector('[data-id="b"] button')!.getAttribute('aria-current')).toBeNull();
   });
 
   it('filters by group with toggle chips, and clears', () => {

@@ -22,7 +22,7 @@
  * Tag-agnostic: no `@zodal/groups-*` import.
  */
 
-import { type TimelineEntry, type TimelineModelOptions, formatTime, timelineModel } from './timeline.js';
+import { type TimelineEntry, type TimelineModelOptions, datetimeAttr, formatTime, lanesOf, timelineModel } from './timeline.js';
 
 export interface RenderTimelineOptions<T extends object = Record<string, unknown>> extends TimelineModelOptions<T> {
   /** The field shown as the card's title. Default: the id. */
@@ -53,6 +53,8 @@ export function renderTimeline<T extends object = Record<string, unknown>>(el: E
   let selected = options.selected;
   const closedYears = new Set<string>();
   let alive = true;
+  let markedSelected = false;
+  let rootEl: HTMLElement | undefined;
 
   const labelOf = (item: T, id: string): string => {
     const value = labelField ? (item as Record<string, unknown>)[labelField] : undefined;
@@ -69,10 +71,14 @@ export function renderTimeline<T extends object = Record<string, unknown>>(el: E
   const card = (entry: { id: string; item: T }, when?: TimelineEntry<T>): HTMLElement => {
     const li = make('li', { 'data-timeline-item': '', 'data-id': entry.id });
     if (when?.approximate) li.setAttribute('data-approximate', 'true');
-    if (selected === entry.id) li.setAttribute('aria-current', 'true');
     const button = make('button', { type: 'button', 'data-select': entry.id });
+    if (selected === entry.id && !markedSelected) {
+      markedSelected = true; // an item in two lanes is current once
+      button.setAttribute('aria-current', 'true');
+    }
     if (when) {
-      const time = make('time', { datetime: new Date(when.start).toISOString() }, formatTime(when));
+      const datetime = datetimeAttr(when);
+      const time = make('time', datetime ? { datetime } : {}, formatTime(when));
       button.append(time);
       if (when.approximate) button.append(make('span', { 'data-approx-marker': '', title: 'approximate time', 'aria-label': 'approximate' }, '≈'));
     }
@@ -88,10 +94,17 @@ export function renderTimeline<T extends object = Record<string, unknown>>(el: E
       if (d.open) closedYears.delete(year);
       else closedYears.add(year);
     }
+    // the control that has focus is replaced with the page: find it again afterwards
+    const active = doc.activeElement;
+    const focusKey = active && el.contains(active) ? (['data-select', 'data-group-chip'] as const).map((a) => [a, active.getAttribute(a)] as const).find(([, v]) => v !== null) : undefined;
+    markedSelected = false;
     const model = timelineModel(current, options);
-    const inFilter = (item: T): boolean => !filter || (options.laneOf?.(item) ?? []).includes(filter);
+    const laneNames = (item: T): string[] => lanesOf(options.laneOf, item);
+    const groups = [...new Set(current.flatMap(laneNames))].sort();
+    if (filter !== undefined && !groups.includes(filter)) filter = undefined; // its group is gone: show everything
+    const inFilter = (item: T): boolean => !filter || laneNames(item).includes(filter);
     const root = make('section', { class: 'polytag-timeline', 'data-layout': layout });
-    const groups = options.laneOf ? [...new Set(current.flatMap((i) => options.laneOf!(i)))].sort() : [];
+    rootEl = root;
     if (groups.length) {
       const chips = make('div', { role: 'group', 'aria-label': 'Filter by group', 'data-chips': '' });
       for (const name of groups) {
@@ -113,13 +126,26 @@ export function renderTimeline<T extends object = Record<string, unknown>>(el: E
         col.append(ol);
         lanes.append(col);
       }
+      // items with no group are not lost: they sit in a lane of their own
+      const inALane = new Set(model.lanes.flatMap((l) => l.entries.map((e) => e.id)));
+      const bare = entries.filter((e) => !inALane.has(e.id));
+      if (bare.length && !filter) {
+        const col = make('section', { 'data-lane': '(ungrouped)' });
+        col.append(make('h3', {}, 'Ungrouped'));
+        const ol = make('ol');
+        for (const entry of bare) ol.append(card(entry, entry));
+        col.append(ol);
+        lanes.append(col);
+      }
       root.append(lanes);
     } else {
       const placed = make('div', { 'data-timeline': 'placed' });
       const years = new Map<string, TimelineEntry<T>[]>();
       for (const entry of entries) {
         const year = String(new Date(entry.start).getUTCFullYear());
-        years.set(year, [...(years.get(year) ?? []), entry]);
+        const list = years.get(year);
+        if (list) list.push(entry);
+        else years.set(year, [entry]);
       }
       for (const [year, list] of years) {
         const details = make('details', { 'data-year': year });
@@ -141,19 +167,25 @@ export function renderTimeline<T extends object = Record<string, unknown>>(el: E
       root.append(section);
     }
     el.replaceChildren(root);
+    if (focusKey) {
+      const [attr, value] = focusKey;
+      const again = [...root.querySelectorAll<HTMLElement>(`[${attr}]`)].find((n) => n.getAttribute(attr) === value);
+      again?.focus();
+    }
   };
 
   const onClick = (event: Event): void => {
     const target = event.target as Element | null;
     const select = target?.closest('[data-select]');
-    if (select && el.contains(select)) {
+    if (!alive || !rootEl?.contains(target)) return; // another renderer's page, or a destroyed one
+    if (select && rootEl.contains(select)) {
       selected = select.getAttribute('data-select') ?? undefined;
       draw();
       if (selected !== undefined) onSelect?.(selected);
       return;
     }
     const chip = target?.closest('[data-group-chip]');
-    if (chip && el.contains(chip)) {
+    if (chip && rootEl.contains(chip)) {
       const name = chip.getAttribute('data-group-chip') ?? undefined;
       filter = filter === name ? undefined : name;
       draw();
