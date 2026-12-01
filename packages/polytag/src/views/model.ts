@@ -173,6 +173,15 @@ export interface CommandResult {
   readonly inverse?: unknown;
 }
 
+export interface TriageState<R extends object = Record<string, unknown>> {
+  /** The unfiled items that match the text filter: the unskipped first, then the skipped, in the order they were skipped. */
+  readonly queue: readonly ItemRow<R>[];
+  readonly current?: ItemRow<R>;
+  readonly remaining: number;
+  /** Items filed from the queue in this session (undo takes one back). */
+  readonly done: number;
+}
+
 export interface ViewState {
   readonly scope: Scope;
   readonly filterText: string;
@@ -192,6 +201,8 @@ export interface ViewModel<R extends object = Record<string, unknown>> {
   tagging(): readonly TagState[];
   /** The groups the collection has (a board's columns, a tag menu's choices). */
   groups(): readonly GroupInfo[];
+  /** The triage queue (what is in no group, one at a time): empty and without a current item outside a triage lens. */
+  triage(): TriageState<R>;
   commands(): readonly CommandInfo[];
   dispatch(id: string, args?: Readonly<Record<string, unknown>>): CommandResult;
   subscribe(listener: () => void): () => void;
@@ -235,6 +246,9 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   let selectedIds = new Set<string>();
   let messages: readonly Message[] = [];
   let lastInverse: unknown;
+  let skipOrder: string[] = [];
+  let doneIds: string[] = [];
+  let lastWasTriage = false;
   const listeners = new Set<() => void>();
   // one listener that throws must not stop the others, nor lose the result of the write that caused the call
   const changed = (): void =>
@@ -376,6 +390,18 @@ export function createViewModel<R extends object = Record<string, unknown>>(
       { id: 'untag', label: 'Remove a tag', ...needs('untag them') },
       { id: 'toggle-tag', label: 'Toggle a tag on the selection', ...needs('tag them') },
       { id: 'tag-new', label: 'Add a new tag', enabled: true },
+      ...(view.layout.kind === 'triage'
+        ? (() => {
+            const t = triage();
+            return [
+              { id: 'triage-assign', label: 'File the current item under a tag', enabled: t.current !== undefined, ...(t.current ? {} : { reason: 'nothing to triage' }) },
+              { id: 'triage-skip', label: 'Skip the current item', enabled: t.remaining > 1, ...(t.remaining > 1 ? {} : { reason: t.current ? 'it is the only one left' : 'nothing to triage' }), shortcut: 's' },
+            ] as CommandInfo[];
+          })()
+        : [
+            { id: 'triage-assign', label: 'File the current item under a tag', enabled: false, reason: 'only in a triage view' },
+            { id: 'triage-skip', label: 'Skip the current item', enabled: false, reason: 'only in a triage view' },
+          ] as CommandInfo[]),
       view.layout.kind === 'board'
         ? { id: 'move-to-column', label: `Move ${n > 0 ? plural(n, 'item') : 'items'}${hidden ? ` (${hidden} hidden)` : ''} to a ${view.layout.groupBy.family} column`, ...needs('move them') }
         : { id: 'move-to-column', label: 'Move to a column', enabled: false, reason: 'only on a board' },
@@ -408,6 +434,10 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     // the one thing `revert` takes back without being handed an inverse (the app's own history may keep more);
     // a failed Undo leaves it to try again
     lastInverse = verb === 'Undo' ? (r.ok ? undefined : lastInverse) : (inverse ?? lastInverse);
+    if (verb === 'Undo' && r.ok && lastWasTriage) {
+      doneIds.pop();
+      lastWasTriage = false;
+    } else if (verb !== 'Undo' && verb !== 'Triage') lastWasTriage = false;
     changed();
     return { ok: r.ok, messages, inverse };
   };
@@ -545,6 +575,25 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         const outside: Message[] = scope.kind === 'group' && into.length === 0 ? [{ kind: 'info', text: `the new item is outside ${groupLabel(scope.group)}: that group is computed` }] : [];
         return finish(safe('New item', () => port.createItem(record as Partial<R>, { groups: into })), 'New item', outside);
       }
+      case 'triage-skip': {
+        const t = triage();
+        skipOrder = [...skipOrder.filter((i) => i !== t.current!.id), t.current!.id];
+        return done();
+      }
+      case 'triage-assign': {
+        const t = triage();
+        const g = groupArg(args);
+        const info = g ? groupInfo(g) : undefined;
+        if (!g || !info || info.smart) return refuse(g ? `${JSON.stringify(g)} is not a tag you can file under` : 'say which tag');
+        const r = safe('Triage', () => port.tag([t.current!.id], g));
+        const out = finish(r, 'Triage');
+        if (r.ok && r.succeeded.length) {
+          doneIds.push(t.current!.id);
+          lastWasTriage = true;
+          changed();
+        }
+        return out;
+      }
       case 'move-to-column': {
         // the menu twin of dragging a card: the selection takes the column's tag and leaves the family's others
         if (view.layout.kind !== 'board') return refuse('only on a board');
@@ -621,6 +670,23 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     }
   };
 
+  const textMatches = (row: ItemRow<R>): boolean => {
+    const needle = filterText.trim().toLowerCase();
+    return !needle || `${row.label}\n${port.searchText?.(row.record) ?? ''}`.toLowerCase().includes(needle);
+  };
+  const triage = (): TriageState<R> => {
+    const s = snapshot();
+    const unfiled = s.records
+      .filter((r) => !(s.chips.get(port.idOf(r)) ?? []).some(isStaticChip))
+      .map((r): ItemRow<R> => ({ id: port.idOf(r), label: labelOf(r), record: r, chips: s.chips.get(port.idOf(r)) ?? [], selected: false }))
+      .filter(textMatches);
+    const skipped = new Set(skipOrder);
+    const front = unfiled.filter((r) => !skipped.has(r.id));
+    const byId = new Map(unfiled.map((r) => [r.id, r] as const));
+    const queue = [...front, ...skipOrder.map((i) => byId.get(i)).filter((r): r is ItemRow<R> => r !== undefined)];
+    return { queue, current: queue[0], remaining: queue.length, done: doneIds.length };
+  };
+
   const scopes = (): ScopeEntry[] => {
     const { ids, chips, groups } = snapshot();
     const inGroup = new Map<string, number>();
@@ -646,6 +712,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     inspected: () => rows().filter((r) => r.selected),
     tagging,
     groups: () => snapshot().groups,
+    triage,
     commands,
     dispatch,
     subscribe(listener) {

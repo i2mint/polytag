@@ -111,8 +111,9 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     const rows = model.items();
     const selection = model.selection();
     const kind = model.view.layout.kind;
-    const layout = kind === 'table' || kind === 'cards' || kind === 'board' ? kind : 'list';
+    const layout = kind === 'table' || kind === 'cards' || kind === 'board' || kind === 'triage' ? kind : 'list';
     root.setAttribute('data-layout', layout);
+    bar.hidden = layout === 'triage'; // one item at a time: no select-all, no new-item box
 
     // live region: text only when it changes
     if (live.textContent !== selection.liveText) live.textContent = selection.liveText;
@@ -146,15 +147,27 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     }
 
     // rows: rebuilt only when the items, their chips, the layout or the order change
-    const key = `${layout}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
+    const tri = layout === 'triage' ? model.triage() : undefined;
+    const key = `${layout}|${tri ? `${tri.current?.id ?? ''}|${tri.remaining}|${tri.done}` : ''}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
     const active = doc.activeElement;
+    const focusAttr = active && content.contains(active) ? (['data-triage-assign', 'data-triage-skip', 'data-move-to'] as const).map((a) => [a, active.getAttribute(a)] as const).find(([, v]) => v !== null) : undefined;
     const focusId = active && content.contains(active) ? active.getAttribute('data-row-select') : null;
     const focusIndex = focusId === null ? -1 : boxes().findIndex((b) => b === active);
     // a card drawn twice (a board in `duplicate` mode): which copy had the focus
     const focusCopy = focusId === null ? 0 : boxes().filter((b) => b.getAttribute('data-row-select') === focusId).indexOf(active as HTMLInputElement);
     if (key !== structure) {
       structure = key;
-      if (rows.length === 0) {
+      if (tri) {
+        if (!tri.current) content.replaceChildren(make('p', { 'data-empty': '' }, 'All filed. Nothing left to triage.'));
+        else {
+          const card = make('article', { 'data-triage-current': '', 'data-id': tri.current.id });
+          card.append(make('h3', { 'data-title': '' }, tri.current.label));
+          const tags = make('div', { role: 'group', 'aria-label': 'File under' });
+          model.groups().filter((g) => !g.smart).slice(0, 9).forEach((g, i) => tags.append(make('button', { type: 'button', 'data-triage-assign': g.id, 'aria-keyshortcuts': String(i + 1) }, `${i + 1} ${g.label ?? g.id}`)));
+          card.append(tags, make('button', { type: 'button', 'data-triage-skip': '', 'aria-keyshortcuts': 's' }, 'Skip (s)'), make('p', { 'data-triage-progress': '' }, `${tri.done} done, ${tri.remaining} left`));
+          content.replaceChildren(card);
+        }
+      } else if (rows.length === 0) {
         content.replaceChildren(make('p', { 'data-empty': '' }, 'Nothing to show here.'));
       } else if (layout === 'board' && model.view.layout.kind === 'board') {
         const cfg = model.view.layout;
@@ -226,6 +239,11 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     const focusTarget = copies[Math.max(0, Math.min(focusCopy, copies.length - 1))];
     syncTabStop(focusTarget ?? null);
 
+    if (focusAttr) {
+      const [attr, value] = focusAttr;
+      const again = [...content.querySelectorAll<HTMLElement>(`[${attr}]`)].find((n) => n.getAttribute(attr) === value) ?? content.querySelector<HTMLElement>('[data-triage-assign], [data-triage-skip]');
+      if (again && !(again as HTMLButtonElement).disabled) again.focus();
+    }
     // focus: the same control if it is still there and enabled, else its neighbour
     if (focusId !== null && doc.activeElement !== focusTarget) {
       const all = boxes();
@@ -251,6 +269,15 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
       // act on the rows shown: a selection the filter hides is left alone
       if (model.selection().header === 'all') model.dispatch('select', { ids: shown.map((r) => r.id), how: 'toggle' });
       else model.dispatch('select', { ids: shown.map((r) => r.id), how: 'add' });
+      return;
+    }
+    const assign = target.closest('button[data-triage-assign]');
+    if (assign) {
+      model.dispatch('triage-assign', { group: assign.getAttribute('data-triage-assign') });
+      return;
+    }
+    if (target.closest('button[data-triage-skip]')) {
+      model.dispatch('triage-skip');
       return;
     }
     const move = target.closest('button[data-move-to]');
@@ -294,6 +321,20 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     }
     if (e.key === 'Escape' && !inText) {
       if (enabled('clear-selection')) model.dispatch('clear-selection');
+      return;
+    }
+    if (model.view.layout.kind === 'triage' && !inText && !mod && !e.altKey) {
+      const digit = /^[1-9]$/.test(e.key) ? Number(e.key) - 1 : -1;
+      const choices = model.groups().filter((g) => !g.smart).slice(0, 9);
+      if (digit >= 0 && choices[digit]) {
+        e.preventDefault();
+        model.dispatch('triage-assign', { group: choices[digit]!.id });
+      } else if (e.key === 's' || e.key === 'ArrowRight') {
+        if (enabled('triage-skip')) {
+          e.preventDefault();
+          model.dispatch('triage-skip');
+        }
+      }
       return;
     }
     const all = boxes();
