@@ -20,3 +20,7 @@ Eight default views (three-pane, file manager, gallery, faceted, triage, board, 
 
 - Later slices add layouts (board, calendar, timeline, triage), the layout DOM, the tag-aware derivation of capabilities and a `polytag/vanilla` subpath, each run through the same contract.
 - The port is the extraction candidate for zodal: it is small, tag-agnostic and has no dependency.
+
+## Addendum: lenses that are not a list of everything in scope
+
+The board (`boardOf`, `move-to-column`) runs the same contract as the list layouts (primary `multiValue`, so a card is in one column). **Triage** shows the unfiled items one at a time: its rows, selection and commands are the queue whatever the scope, so the generic contract's dataset (which needs filed items on screen) does not apply; `tests/triage.test.ts` runs the points that do (the queue is the unfiled items, filing is one command with a message on refusal, undo brings the item back and the count down, every gesture is a command with a reason when disabled, labels are text, keys ignored in text fields, focus kept, the next item announced). Calendar and timeline layouts will be added the same way.
