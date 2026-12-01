@@ -77,7 +77,12 @@ export function parseTime(value: unknown): ParsedTime | undefined {
 }
 
 /** Why an item is not on the axis. */
-export type UndatedReason = 'missing' | 'unparseable' | 'unresolved-reference';
+export type UndatedReason = 'missing' | 'unparseable' | 'unresolved-reference' | 'no-id' | 'same-id';
+
+/** Why an item is undated, in words. */
+export function undatedText(reason: UndatedReason): string {
+  return { missing: 'no date', unparseable: 'unreadable date', 'unresolved-reference': 'the item it is placed against was not found', 'no-id': 'no id', 'same-id': 'same id as another item' }[reason];
+}
 
 export interface TimelineEntry<T = Record<string, unknown>> {
   readonly id: string;
@@ -281,10 +286,26 @@ export function datetimeAttr(entry: Pick<TimelineEntry, 'start' | 'precision'>):
 }
 
 /** A time for people: by precision, `c.` in front when approximate, a dash for a span. */
-export function formatTime(entry: Pick<TimelineEntry, 'start' | 'end' | 'precision' | 'endPrecision' | 'span' | 'approximate' | 'relativeTo' | 'relation'>): string {
+export function formatTime(
+  entry: Pick<TimelineEntry, 'start' | 'end' | 'precision' | 'endPrecision' | 'span' | 'approximate' | 'relativeTo' | 'relation'>,
+  labelOf?: (id: string) => string | undefined,
+): string {
   const first = formatAt(entry.start, entry.precision);
   const last = entry.span ? formatAt(entry.end, entry.endPrecision ?? entry.precision) : first;
   const text = last === first ? first : `${first}–${last}`;
-  if (entry.relativeTo) return `${entry.relation ?? 'after'} ${entry.relativeTo}`;
+  if (entry.relativeTo) return `${entry.relation ?? 'after'} ${labelOf?.(entry.relativeTo) ?? entry.relativeTo}`;
   return entry.approximate ? `c. ${text}` : text;
+}
+
+/** The placed entries grouped by UTC year, in the order given: `key` is the number, `label` what a person reads (BC before year 1). */
+export function yearsOf<T extends Pick<TimelineEntry, 'start'>>(entries: readonly T[]): { key: string; label: string; entries: T[] }[] {
+  const out = new Map<string, { key: string; label: string; entries: T[] }>();
+  for (const e of entries) {
+    const y = new Date(e.start).getUTCFullYear();
+    const key = String(y);
+    const group = out.get(key);
+    if (group) group.entries.push(e);
+    else out.set(key, { key, label: y < 1 ? `${1 - y} BCE` : key, entries: [e] });
+  }
+  return [...out.values()];
 }

@@ -27,6 +27,7 @@
  * Tag-agnostic: nothing here knows what a group space is beyond ids, labels and families.
  */
 
+import { type TimelineEntry, type UndatedReason, timelineModel } from './timeline.js';
 import { type SavedView, type ViewConfig, SavedViewSchema } from './config.js';
 
 /** Where a membership comes from; only a static one can be removed from here. */
@@ -173,6 +174,11 @@ export interface CommandResult {
   readonly inverse?: unknown;
 }
 
+export interface TimelineView<R extends object = Record<string, unknown>> {
+  readonly entries: readonly (TimelineEntry<{ id: string }> & { readonly row: ItemRow<R> })[];
+  readonly undated: readonly { readonly id: string; readonly reason: UndatedReason; readonly row: ItemRow<R> }[];
+}
+
 export interface TriageState<R extends object = Record<string, unknown>> {
   /** The unfiled items that match the text filter: the unskipped first, then the skipped, in the order they were skipped. */
   readonly queue: readonly ItemRow<R>[];
@@ -201,6 +207,8 @@ export interface ViewModel<R extends object = Record<string, unknown>> {
   tagging(): readonly TagState[];
   /** The groups the collection has (a board's columns, a tag menu's choices). */
   groups(): readonly GroupInfo[];
+  /** The timeline layout's placement: relations (`after x`) are resolved over the whole collection, then cut to the rows shown. Empty outside a timeline lens. */
+  timeline(): TimelineView<R>;
   /** The triage queue (what is in no group, one at a time): empty and without a current item outside a triage lens. */
   triage(): TriageState<R>;
   commands(): readonly CommandInfo[];
@@ -704,6 +712,35 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     return { queue, current: queue[0], remaining: queue.length, done: doneIds.length };
   };
 
+  const timelineView = (): TimelineView<R> => {
+    if (view.layout.kind !== 'timeline') return { entries: [], undated: [] };
+    const cfg = view.layout;
+    const shown = rows();
+    const byId = new Map<string, ItemRow<R>>();
+    for (const r of shown) if (!byId.has(r.id)) byId.set(r.id, r);
+    // a record with no id, or an id seen before, cannot be placed: it is undated, and the rest are still drawn
+    const seen = new Set<string>();
+    const bad: { id: string; reason: UndatedReason; row: ItemRow<R> }[] = [];
+    const wrapped: Record<string, unknown>[] = [];
+    for (const r of snapshot().records) {
+      const id = port.idOf(r);
+      const rec = r as Record<string, unknown>;
+      const row = shown.find((x) => x.record === r);
+      if (id === '' || seen.has(id)) {
+        if (row) bad.push({ id, reason: id === '' ? 'no-id' : 'same-id', row });
+        continue;
+      }
+      seen.add(id);
+      wrapped.push({ id, [cfg.startField]: rec[cfg.startField], ...(cfg.endField ? { [cfg.endField]: rec[cfg.endField] } : {}) });
+    }
+    const m = timelineModel(wrapped as { id: string }[], { startField: cfg.startField, endField: cfg.endField });
+    const inView = new Set(shown.map((r) => r.id));
+    return {
+      entries: m.entries.filter((e) => inView.has(e.id)).map((e) => ({ ...e, row: byId.get(e.id)! })),
+      undated: [...m.undated.filter((u) => inView.has(u.id)).map((u) => ({ id: u.id, reason: u.reason, row: byId.get(u.id)! })), ...bad],
+    };
+  };
+
   const scopes = (): ScopeEntry[] => {
     const { ids, chips, groups } = snapshot();
     const inGroup = new Map<string, number>();
@@ -730,6 +767,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     tagging,
     groups: () => snapshot().groups,
     triage,
+    timeline: timelineView,
     commands,
     dispatch,
     subscribe(listener) {
