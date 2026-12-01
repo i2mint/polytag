@@ -31,6 +31,8 @@
  */
 
 import { PROFILES, resolveProfile } from '@zodal/groups-core';
+import { createBackend, defaultBackends, type BackendDescriptor, type BackendEnv } from './backends/index.js';
+import type { Registry } from './internal/registry.js';
 import { capabilitiesOf } from './capabilities.js';
 import { collectionPortOf, type SeedPort } from './seed-port.js';
 import { type CollectionSeed, toCollectionSeed } from './collection-seed.js';
@@ -103,6 +105,22 @@ export interface MountedApp {
   destroy(): void;
 }
 
+/** What `app.open` returns: a mounted app that saves to its backend. */
+export interface OpenedApp extends MountedApp {
+  /** Resolves when the saves asked for so far are done (a failed save is in `onError`, not thrown). */
+  flush(): Promise<void>;
+}
+
+export interface OpenOptions {
+  readonly space?: string;
+  /** What the backend may use: a `storage`, a `fetch`. Default: the page's `localStorage` and `fetch`. */
+  readonly env?: BackendEnv;
+  /** Backends to choose from. Default `defaultBackends()`. */
+  readonly catalog?: Registry<BackendDescriptor<any>>;
+  /** Called with a backend problem (a stored document that is not a collection, a failed save). */
+  readonly onError?: (error: Error) => void;
+}
+
 export interface PolytagApp {
   readonly collection: CollectionSeed;
   readonly spaces: Readonly<Record<string, PolytagSpace>>;
@@ -118,6 +136,8 @@ export interface PolytagApp {
   readonly viewMenu: readonly MenuItem[];
   /** Draw the view over the data, in memory (a copy: `app.collection` is not changed by what is done there). `space` picks the group space whose edges are the memberships (default `groups`). */
   mount(el: Element, options?: { readonly space?: string }): MountedApp;
+  /** Like `mount`, over the data the configured backend holds (the app's own when it holds none), saving what is done there. */
+  open(el: Element, options?: OpenOptions): Promise<OpenedApp>;
   /** The code that reproduces this app: secrets as `process.env` references, never values. */
   toCode(): string;
 }
@@ -260,6 +280,30 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
   const viewMenu = availableViews(defaultViewMenu(), caps);
   const { view, viewId } = resolveView(config.view, viewMenu);
 
+  const mountOver = (seed: CollectionSeed, el: Element, wantedSpace?: string): MountedApp => {
+    const space = wantedSpace ?? (spaces.groups ? 'groups' : names[0]);
+    const entry = space !== undefined ? spaces[space] : undefined;
+    if (!entry) throw new Error(`space ${JSON.stringify(wantedSpace ?? '')} is not in the data; the data has: ${names.join(', ') || '(none)'}`);
+    const port = collectionPortOf(seed, { space, ...(entry.declared ? { profile: entry.profile } : {}) });
+    const model = createViewModel(port, view);
+    let shell;
+    try {
+      shell = renderShell(el, model, { profile: entry.profile });
+    } catch (error) {
+      model.dispose();
+      throw error;
+    }
+    return {
+      model,
+      port,
+      toSeed: () => port.toSeed(),
+      destroy() {
+        shell.destroy();
+        model.dispose();
+      },
+    };
+  };
+
   return {
     collection,
     spaces,
@@ -272,25 +316,51 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
     viewId,
     viewMenu,
     mount(el, mountOptions = {}) {
-      const space = mountOptions.space ?? (spaces.groups ? 'groups' : names[0]);
-      const entry = space !== undefined ? spaces[space] : undefined;
-      if (!entry) throw new Error(`space ${JSON.stringify(mountOptions.space ?? '')} is not in the data; the data has: ${names.join(', ') || '(none)'}`);
-      const port = collectionPortOf(collection, { space, ...(entry.declared ? { profile: entry.profile } : {}) });
-      const model = createViewModel(port, view);
-      let shell;
-      try {
-        shell = renderShell(el, model, { profile: entry.profile });
-      } catch (error) {
-        model.dispose();
-        throw error;
+      return mountOver(collection, el, mountOptions.space);
+    },
+    async open(el, openOptions = {}) {
+      if (!config.backend) throw new Error('open needs a backend in the configuration (polytag({ backend: { name, options } })); use mount for an in-memory view');
+      let chosen: BackendConfig = config.backend;
+      if (chosen.name === 'bifurcated') chosen = (chosen.options as { metadata: BackendConfig }).metadata; // the document is the metadata
+      const g = globalThis as { localStorage?: BackendEnv['storage']; fetch?: unknown };
+      const env: BackendEnv = openOptions.env ?? { ...(g.localStorage ? { storage: g.localStorage } : {}), ...(typeof g.fetch === 'function' ? { fetch: g.fetch.bind(globalThis) as never } : {}) };
+      const store = await createBackend(openOptions.catalog ?? defaultBackends(), chosen.name, chosen.options, env);
+      const report = (error: unknown): void => openOptions.onError?.(error instanceof Error ? error : new Error(String(error)));
+      let seed = collection;
+      const stored = await store.load();
+      if (stored !== undefined) {
+        try {
+          checkSeed(stored);
+          seed = stored;
+        } catch {
+          report(new Error('the stored document is not a collection: using the data the app was given'));
+        }
       }
+      const mounted = mountOver(seed, el, openOptions.space);
+      let alive = true;
+      let queued = false;
+      let chain: Promise<void> = Promise.resolve();
+      const save = (): void => {
+        if (queued || !alive) return;
+        queued = true;
+        queueMicrotask(() => {
+          queued = false;
+          if (!alive) return;
+          const doc = mounted.toSeed();
+          chain = chain.then(() => store.save(doc)).catch(report);
+        });
+      };
+      const off = mounted.model.subscribe(save);
       return {
-        model,
-        port,
-        toSeed: () => port.toSeed(),
+        ...mounted,
+        flush: async () => {
+          await Promise.resolve();
+          await chain;
+        },
         destroy() {
-          shell.destroy();
-          model.dispose();
+          off();
+          alive = false;
+          mounted.destroy();
         },
       };
     },

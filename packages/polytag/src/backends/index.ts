@@ -21,3 +21,5 @@ export type { Registry, RegistryOptions } from '../internal/registry.js';
 export function createBackendCatalog<D>(keyOf: (descriptor: D) => string): Registry<D> {
   return createRegistry(keyOf, { kind: 'backend' });
 }
+
+export * from './documents.js';

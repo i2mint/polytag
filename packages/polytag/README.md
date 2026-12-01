@@ -28,11 +28,12 @@ const app = await polytag({
   view: 'three-pane',                                // a menu id, or a full ViewConfig
 });
 app.collection; app.spaces; app.view; app.viewMenu;  // headless: records, spaces with profiles, the lens, the ranked menu
-app.mount(el);                                       // draw it: filter, navigator, layout, inspector over a copy in memory
+app.mount(el);                                       // draw it in memory
+await app.open(el);                                  // draw it over what the backend holds, saving what is done (localStorage, http, inMemory): filter, navigator, layout, inspector over a copy in memory
 app.toCode();                                        // the call that reproduces this; secrets as process.env references
 ```
 
-`app.mount(el)` draws the chosen view (`renderShell` over a view model over `collectionPortOf(app.collection)`) and returns `{ model, port, toSeed(), destroy() }`: what is done there is in `toSeed()`, never in `app.collection`. `polytag()` rejects, with the diagnostics, when the data does not read. The backend is a descriptor checked for shape (`bifurcated` needs `metadata` and `content`) and passed through: the backend catalog is not built yet. The profile inference is a stand-in until zodal-groups publishes its own.
+`app.mount(el)` draws the chosen view (`renderShell` over a view model over `collectionPortOf(app.collection)`) and returns `{ model, port, toSeed(), destroy() }`: what is done there is in `toSeed()`, never in `app.collection`. `polytag()` rejects, with the diagnostics, when the data does not read. The backend is a descriptor checked for shape (`bifurcated` needs `metadata` and `content`). `polytag/backends` has a catalog of document stores (`defaultBackends()`: `inMemory`, `localStorage`, `http`; `listBackends(catalog, env)` says which the environment can run, with their option fields and which are secret; `createBackend(catalog, name, options, env)`), and `app.open(el)` uses it: the collection is loaded from the backend (for `bifurcated`, its metadata backend) and saved after each change. Content backends and a `fs` backend are not built. The profile inference is a stand-in until zodal-groups publishes its own.
 
 The `timeline` view has a renderer in `polytag/views` (framework-free DOM, tag-agnostic): `timelineModel(items, { startField, endField?, laneOf? })` places items on the axis (times are intervals with a precision: `2019`, `2019-05`, `around 2019`, `after <id>`; what cannot be placed goes to `undated` with the reason), and `renderTimeline(el, items, { startField, labelField, onSelect })` draws a newest-first list grouped by year, with group filter chips, an undated section and an approximate marker (`layout: 'lanes'` draws one lane per group).
 

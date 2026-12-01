@@ -113,6 +113,8 @@ export { type SeedPort, type SeedPortOptions, collectionPortOf } from './seed-po
 export {
   type BackendConfig,
   type MountedApp,
+  type OpenOptions,
+  type OpenedApp,
   type PolytagApp,
   type PolytagConfig,
   type PolytagData,
