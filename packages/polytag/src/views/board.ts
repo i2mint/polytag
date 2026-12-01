@@ -39,7 +39,8 @@ export interface Board<R extends object = Record<string, unknown>> {
 
 /** Lay `rows` out in the columns of `family` over `groups` (in their order). */
 export function boardOf<R extends object>(rows: readonly ItemRow<R>[], groups: readonly GroupInfo[], options: BoardOptions): Board<R> {
-  const columnGroups = groups.filter((g) => g.family === options.family && !g.smart);
+  // first of a repeated id wins; only static memberships place a card (an inherited or smart chip does not), which can differ from what a group scope shows
+  const columnGroups = groups.filter((g, i) => g.family === options.family && !g.smart && groups.findIndex((x) => x.id === g.id) === i);
   const cards = new Map<string, ItemRow<R>[]>(columnGroups.map((g) => [g.id, []]));
   const none: ItemRow<R>[] = [];
   const conflicts: ItemRow<R>[] = [];

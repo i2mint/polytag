@@ -93,7 +93,6 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     return box;
   };
   const boxes = (): HTMLInputElement[] => [...content.querySelectorAll<HTMLInputElement>('input[data-row-select]')];
-  const rowOf = (id: string): Element | undefined => [...content.querySelectorAll('[data-id]')].find((n) => n.getAttribute('data-id') === id);
 
   const enabled = (id: string): boolean => model.commands().some((c) => c.id === id && c.enabled);
 
@@ -147,10 +146,12 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     }
 
     // rows: rebuilt only when the items, their chips, the layout or the order change
-    const key = `${layout}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
+    const key = `${layout}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
     const active = doc.activeElement;
     const focusId = active && content.contains(active) ? active.getAttribute('data-row-select') : null;
-    const focusIndex = focusId === null ? -1 : boxes().findIndex((b) => b.getAttribute('data-row-select') === focusId);
+    const focusIndex = focusId === null ? -1 : boxes().findIndex((b) => b === active);
+    // a card drawn twice (a board in `duplicate` mode): which copy had the focus
+    const focusCopy = focusId === null ? 0 : boxes().filter((b) => b.getAttribute('data-row-select') === focusId).indexOf(active as HTMLInputElement);
     if (key !== structure) {
       structure = key;
       if (rows.length === 0) {
@@ -159,10 +160,10 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
         const cfg = model.view.layout;
         const board = boardOf(rows, model.groups(), { family: cfg.groupBy.family, multiValue: cfg.multiValue, showEmpty: cfg.showEmpty });
         const wrap = make('div', { 'data-layout-board': '' });
-        const column = (id: string, title: string, cards: readonly ItemRow<R>[], movable: boolean): HTMLElement => {
-          const col = make('section', { 'data-column': id });
+        const column = (attr: Record<string, string>, title: string, cards: readonly ItemRow<R>[], movable?: string): HTMLElement => {
+          const col = make('section', attr);
           col.append(make('h3', {}, `${title} (${cards.length})`));
-          if (movable) col.append(make('button', { type: 'button', 'data-move-to': id }, 'Move selected here'));
+          if (movable !== undefined) col.append(make('button', { type: 'button', 'data-move-to': movable, 'aria-label': `Move selected to ${title}` }, 'Move selected here'));
           const ul = make('ul');
           for (const row of cards) {
             const li = make('li', { 'data-id': row.id });
@@ -172,9 +173,9 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
           col.append(ul);
           return col;
         };
-        for (const c of board.columns) wrap.append(column(c.id, c.label, c.cards, true));
-        wrap.append(column('(none)', `No ${cfg.groupBy.family}`, board.none, false));
-        if (board.conflicts.length) wrap.append(column('(conflict)', `Several ${cfg.groupBy.family} tags`, board.conflicts, false));
+        for (const c of board.columns) wrap.append(column({ 'data-column': c.id }, c.label, c.cards, c.id));
+        wrap.append(column({ 'data-bucket': 'none' }, `No ${cfg.groupBy.family}`, board.none));
+        if (board.conflicts.length) wrap.append(column({ 'data-bucket': 'conflict' }, `Several ${cfg.groupBy.family} tags`, board.conflicts));
         content.replaceChildren(wrap);
       } else if (layout === 'table') {
         const table = make('table', { 'data-layout-table': '', 'aria-label': 'Items' });
@@ -215,13 +216,20 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
       else node.removeAttribute('data-selected');
     }
     const movable = enabled('move-to-column');
-    for (const b of content.querySelectorAll<HTMLButtonElement>('button[data-move-to]')) b.disabled = !movable;
-    syncTabStop(focusId !== null ? boxes().find((b) => b.getAttribute('data-row-select') === focusId) : null);
+    const moveReason = model.commands().find((c) => c.id === 'move-to-column')?.reason;
+    for (const b of content.querySelectorAll<HTMLButtonElement>('button[data-move-to]')) {
+      b.disabled = !movable;
+      if (!movable && moveReason) b.title = moveReason;
+      else b.removeAttribute('title');
+    }
+    const copies = focusId === null ? [] : boxes().filter((b) => b.getAttribute('data-row-select') === focusId);
+    const focusTarget = copies[Math.max(0, Math.min(focusCopy, copies.length - 1))];
+    syncTabStop(focusTarget ?? null);
 
     // focus: the same control if it is still there and enabled, else its neighbour
-    if (focusId !== null && doc.activeElement !== boxes().find((b) => b.getAttribute('data-row-select') === focusId)) {
+    if (focusId !== null && doc.activeElement !== focusTarget) {
       const all = boxes();
-      (all.find((b) => b.getAttribute('data-row-select') === focusId) ?? all[Math.min(Math.max(focusIndex, 0), all.length - 1)] ?? header).focus();
+      (focusTarget ?? all[Math.min(Math.max(focusIndex, 0), all.length - 1)] ?? header).focus();
     }
     if (focusedCommand !== null) {
       const again = [...buttons.querySelectorAll<HTMLButtonElement>('button[data-command]')].find((b) => b.getAttribute('data-command') === focusedCommand);
