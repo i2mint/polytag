@@ -93,6 +93,8 @@ export interface CollectionPort<R extends object = Record<string, unknown>> {
   deleteItems(ids: readonly string[]): WriteResult;
   /** Undo a write; its own inverse (a redo) is in the result. */
   revert(inverse: unknown): WriteResult;
+  /** Vouch for an inverse this port made (the model otherwise takes back only inverses it handed out itself, so an app restoring its history after a reload says so here). */
+  isInverse?(inverse: unknown): boolean;
   /** Tell the model the data changed (someone else wrote). Returns how to stop listening. */
   subscribe?(listener: () => void): () => void;
 }
@@ -224,8 +226,23 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   let mode: 'ids' | 'query' = 'ids';
   let selectedIds = new Set<string>();
   let messages: readonly Message[] = [];
+  let lastInverse: unknown;
   const listeners = new Set<() => void>();
-  const changed = (): void => listeners.forEach((l) => l());
+  // one listener that throws must not stop the others, nor lose the result of the write that caused the call
+  const changed = (): void =>
+    listeners.forEach((l) => {
+      try {
+        l();
+      } catch (error) {
+        console.error('polytag: a view listener threw', error);
+      }
+    });
+  /** Every inverse this model handed out: `revert` takes only these (or what the port vouches for). */
+  const issued = new WeakSet<object>();
+  const issue = (inverse: unknown): unknown => {
+    if (typeof inverse === 'object' && inverse !== null) issued.add(inverse);
+    return inverse;
+  };
 
   // ---- what is read from the port, once per change of the data ----
   let epoch = 0;
@@ -250,6 +267,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   };
   const stop = port.subscribe?.(() => {
     dataChanged();
+    lastInverse = undefined; // someone else wrote: a snapshot inverse would wipe their change
     changed();
   });
 
@@ -353,7 +371,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
       { id: 'create-item', label: scope.kind === 'group' ? `New item in ${groupLabel(scope.group)}` : 'New item', enabled: true },
       remove,
       { id: 'delete', label: n > 0 ? `Delete ${plural(n, 'item')}${hidden ? ` (${hidden} hidden)` : ''}` : 'Delete items', destructive: true, ...needs('delete them') },
-      { id: 'revert', label: 'Undo', enabled: true },
+      { id: 'revert', label: 'Undo', enabled: lastInverse !== undefined, ...(lastInverse === undefined ? { reason: 'nothing to undo' } : {}), shortcut: 'Mod+Z' },
     ];
   };
 
@@ -375,8 +393,12 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   const finish = (r: WriteResult, verb: string, extra: Message[] = []): CommandResult => {
     dataChanged();
     messages = [...messagesOf(r, verb), ...extra];
+    const inverse = wrote(r) ? issue(r.inverse) : undefined;
+    // the one thing `revert` takes back without being handed an inverse (the app's own history may keep more);
+    // a failed Undo leaves it to try again
+    lastInverse = verb === 'Undo' ? (r.ok ? undefined : lastInverse) : (inverse ?? lastInverse);
     changed();
-    return { ok: r.ok, messages, inverse: wrote(r) ? r.inverse : undefined };
+    return { ok: r.ok, messages, inverse };
   };
   const refuse = (text: string): CommandResult => {
     messages = [{ kind: 'error', text }];
@@ -406,7 +428,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         failed.push(...r.failed);
         if (r.inverse !== undefined) redo.unshift(r.inverse);
       }
-      return { ok, succeeded: ok ? ['undo'] : [], failed, inverse: new Composite(redo) };
+      return { ok, succeeded: ok ? ['undo'] : [], failed, inverse: issue(new Composite(redo)) };
     }
     return safe('Undo', () => port.revert(inverse));
   };
@@ -432,7 +454,8 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     if (isRecord(rawArgs) && Object.getPrototypeOf(rawArgs) !== Object.prototype && Object.getPrototypeOf(rawArgs) !== null) for (const k of Object.keys(args)) if (!Object.hasOwn(rawArgs, k)) delete args[k];
     const cmd = commands().find((c) => c.id === id);
     if (!cmd) return refuse(`there is no command ${JSON.stringify(id)}`);
-    if (!cmd.enabled) return refuse(cmd.reason ?? `${cmd.label} is not available now`);
+    // an app that keeps its own history hands `revert` the inverse itself
+    if (!cmd.enabled && !(id === 'revert' && own(args, 'inverse') !== undefined)) return refuse(cmd.reason ?? `${cmd.label} is not available now`);
     const ids = selectedAll();
     switch (id) {
       case 'select-all':
@@ -525,8 +548,12 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         return finish(r, 'Delete');
       }
       case 'revert': {
-        const inverse = own(args, 'inverse');
-        if (inverse === undefined) return refuse('nothing to undo');
+        const given = Object.hasOwn(args, 'inverse');
+        const inverse = given ? args.inverse : lastInverse;
+        if (inverse === undefined || inverse === null) return refuse('nothing to undo');
+        // an inverse is a capability: only one this model handed out, or one the port vouches for
+        const vouched = typeof inverse === 'object' && (issued.has(inverse) || port.isInverse?.(inverse) === true);
+        if (!vouched) return refuse('that is not something this view can undo');
         return finish(revert(inverse), 'Undo');
       }
       default:
@@ -566,6 +593,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     },
     refresh() {
       dataChanged();
+      lastInverse = undefined;
       changed();
     },
     dispose() {

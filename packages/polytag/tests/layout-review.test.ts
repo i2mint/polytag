@@ -1,0 +1,205 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_VIEWS, createViewModel, renderLayout, type ViewConfig } from '../src/views/index.js';
+import { GROUPS, ITEMS, memoryPort } from './support/memory-port.js';
+
+// Findings of the independent review of the layout DOM (i2mint/polytag#3, S2).
+
+const caps = { roles: {}, families: [{ name: 'status', exclusive: true }], maxGroupsPerItem: null };
+const lens = DEFAULT_VIEWS.find((v) => v.id === 'three-pane')!.config(caps) as ViewConfig;
+const mount = (items = structuredClone(ITEMS), groups = structuredClone(GROUPS), view: ViewConfig = lens) => {
+  const port = memoryPort(items, groups);
+  const model = createViewModel(port, view);
+  const el = document.createElement('div');
+  document.body.append(el);
+  renderLayout(el, model);
+  return { port, model, el };
+};
+const $ = (el: Element, s: string) => el.querySelector(s) as HTMLElement;
+const box = (el: Element, id: string) => [...el.querySelectorAll<HTMLInputElement>('input[data-row-select]')].find((n) => n.getAttribute('data-row-select') === id)!;
+const key = (target: Element, init: KeyboardEventInit) => {
+  const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+  target.dispatchEvent(ev);
+  return ev;
+};
+
+describe('regions and focus', () => {
+  it('the live and message regions persist across a redraw, so a screen reader hears changes', () => {
+    const { el, model } = mount();
+    const live = $(el, '[data-live]');
+    const msgs = $(el, '[data-messages]');
+    model.dispatch('select', { ids: ['a'] });
+    expect($(el, '[data-live]')).toBe(live);
+    expect($(el, '[data-messages]')).toBe(msgs);
+    expect(live.textContent).toMatch(/1 item selected/);
+  });
+
+  it('focus stays in the layout after Delete (the button disables itself) and when the focused row goes', () => {
+    const { el, model, port } = mount();
+    box(el, 'a').click();
+    const del = $(el, 'button[data-command="delete"]');
+    del.focus();
+    del.click();
+    expect(el.contains(document.activeElement)).toBe(true);
+    box(el, 'b').focus();
+    port.deleteItems(['b']);
+    model.refresh();
+    expect(el.contains(document.activeElement)).toBe(true);
+  });
+
+  it('a selection change does not rebuild the rows, and only one checkbox is a tab stop', () => {
+    const { el } = mount(Array.from({ length: 300 }, (_, i) => ({ id: `i${i}`, title: `Item ${i}`, groups: ['x'] })));
+    const last = $(el, '[data-id="i299"]');
+    box(el, 'i0').click();
+    expect($(el, '[data-id="i299"]')).toBe(last);
+    expect([...el.querySelectorAll<HTMLInputElement>('input[data-row-select]')].filter((b) => b.tabIndex === 0)).toHaveLength(1);
+  });
+});
+
+describe('keys', () => {
+  it('Ctrl+A and Escape in the title box belong to the text field', () => {
+    const { el, model } = mount();
+    const input = $(el, 'input[data-new-title]');
+    expect(key(input, { key: 'a', ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(model.selection().mode).toBe('ids');
+    box(el, 'a').click();
+    key(input, { key: 'Escape' });
+    expect(model.selection().count).toBe(1);
+    key(box(el, 'a'), { key: 'Escape', isComposing: true });
+    expect(model.selection().count).toBe(1);
+  });
+
+  it('a key with nothing to do is silent; a key event without a key does not throw; Mod+Z undoes', () => {
+    const { el, model } = mount();
+    key(box(el, 'a'), { key: 'Escape' });
+    expect(model.state().messages).toEqual([]);
+    const errs: unknown[] = [];
+    const h = (e: ErrorEvent) => { errs.push(e.error); e.preventDefault(); };
+    window.addEventListener('error', h);
+    const ev = new Event('keydown', { bubbles: true });
+    Object.defineProperty(ev, 'ctrlKey', { value: true });
+    el.dispatchEvent(ev);
+    window.removeEventListener('error', h);
+    expect(errs).toEqual([]);
+    box(el, 'c').click();
+    model.dispatch('toggle-tag', { group: 'x' });
+    key(box(el, 'c'), { key: 'z', ctrlKey: true });
+    expect(model.items().find((r) => r.id === 'c')!.chips).toEqual([]);
+  });
+});
+
+describe('the new-item box', () => {
+  it('is empty after a create, and keeps the text when the create fails', () => {
+    const { el, port } = mount();
+    ($(el, 'input[data-new-title]') as HTMLInputElement).value = 'Eclair';
+    $(el, 'button[data-command="create-item"]').click();
+    expect(($(el, 'input[data-new-title]') as HTMLInputElement).value).toBe('');
+    port.createItem = () => ({ ok: false, succeeded: [], failed: [{ id: '', code: 'error', message: 'offline' }] });
+    ($(el, 'input[data-new-title]') as HTMLInputElement).value = 'Tart';
+    $(el, 'button[data-command="create-item"]').click();
+    expect(($(el, 'input[data-new-title]') as HTMLInputElement).value).toBe('Tart');
+  });
+
+  it('the record the layout creates is the caller\'s to shape', () => {
+    const port = memoryPort(structuredClone(ITEMS), structuredClone(GROUPS));
+    const model = createViewModel(port, lens);
+    const el = document.createElement('div');
+    renderLayout(el, model, { newRecord: (title) => ({ title: title.toUpperCase() }) });
+    (el.querySelector('input[data-new-title]') as HTMLInputElement).value = 'tart';
+    (el.querySelector('button[data-command="create-item"]') as HTMLElement).click();
+    expect(port.list().some((i) => i.title === 'TART')).toBe(true);
+  });
+});
+
+describe('text only', () => {
+  it('chip labels and messages (with their fix) are text', () => {
+    const { el, model } = mount([{ id: 'e', title: 'E', groups: ['evil', 'todo'] }], [...structuredClone(GROUPS), { id: 'evil', label: '<img src=x>' }]);
+    expect([...el.querySelectorAll('[data-chip]')].map((n) => n.textContent)).toContain('<img src=x>');
+    box(el, 'e').click();
+    model.dispatch('tag', { group: 'done' });
+    expect(el.querySelector('img')).toBeNull();
+    expect(texts(el)).toContain('only one status');
+  });
+});
+const texts = (el: Element) => [...el.querySelectorAll('[data-message]')].map((n) => n.textContent).join(' ');
+
+describe('lifecycle', () => {
+  it('a second renderLayout on one element replaces the first, not doubles every click', () => {
+    const { el, model } = mount();
+    renderLayout(el, model);
+    box(el, 'a').click();
+    expect(model.selection().ids).toEqual(['a']);
+  });
+
+  it('a first draw that throws leaves nothing subscribed or listening', () => {
+    const port = memoryPort(structuredClone(ITEMS), structuredClone(GROUPS));
+    let boom = true;
+    const label = port.labelOf!;
+    port.labelOf = (r) => { if (boom) throw new Error('bad'); return label(r); };
+    const model = createViewModel(port, lens);
+    const el = document.createElement('div');
+    expect(() => renderLayout(el, model)).toThrow();
+    boom = false;
+    model.refresh();
+    expect(el.children).toHaveLength(0);
+  });
+
+  it('a renderer that throws does not swallow the result of a write', () => {
+    const { model, port } = mount();
+    model.dispatch('select', { ids: ['c'] });
+    const label = port.labelOf!;
+    port.labelOf = () => { throw new Error('bad'); };
+    let r;
+    try {
+      r = model.dispatch('toggle-tag', { group: 'x' });
+    } finally {
+      port.labelOf = label;
+    }
+    expect(r?.inverse).toBeDefined();
+  });
+});
+
+describe('the header checkbox and the list rows', () => {
+  it('the header acts on the shown rows only, and leaves hidden selected items alone', () => {
+    const { el, model } = mount();
+    model.dispatch('select', { ids: ['a', 'b'] });
+    model.dispatch('set-filter', { text: 'apple' });
+    $(el, 'input[data-select-header]').click();
+    expect(model.selection().ids).toContain('b');
+  });
+
+  it('list rows carry no aria-selected without a role that allows it; the table claims no grid', () => {
+    const m = createViewModel(memoryPort(structuredClone(ITEMS), structuredClone(GROUPS)), { ...lens, layout: { kind: 'list' } } as ViewConfig);
+    const el = document.createElement('div');
+    renderLayout(el, m);
+    m.dispatch('select', { ids: ['a'] });
+    expect($(el, 'li[data-id="a"]').getAttribute('aria-selected')).toBeNull();
+    const t = mount();
+    expect(t.el.querySelector('[role="grid"]')).toBeNull();
+    expect(($(t.el, 'input[data-select-header]') as HTMLInputElement).hasAttribute('aria-checked')).toBe(false);
+  });
+});
+
+describe('the model: undo is a capability, not a free-for-all', () => {
+  it('revert refuses an inverse the model never issued', () => {
+    const { model } = mount();
+    const r = model.dispatch('revert', { inverse: { items: [{ id: 'evil', title: 'pwned', groups: [] }], groups: [] } });
+    expect(r.ok).toBe(false);
+    expect(model.items().map((x) => x.id)).toEqual(['a', 'b', 'c', 'd']);
+    expect(model.dispatch('revert', { inverse: null }).ok).toBe(false);
+  });
+
+  it('a failed Undo can be tried again; an external change drops the one-level undo', () => {
+    const { model, port } = mount();
+    model.dispatch('select', { ids: ['c'] });
+    model.dispatch('toggle-tag', { group: 'x' });
+    const rv = port.revert;
+    port.revert = () => { throw new Error('offline'); };
+    model.dispatch('revert');
+    port.revert = rv;
+    expect(model.commands().find((c) => c.id === 'revert')!.enabled).toBe(true);
+    port.createItem({ title: 'Elsewhere' } as never, { groups: [] });
+    model.refresh();
+    expect(model.commands().find((c) => c.id === 'revert')!.enabled).toBe(false);
+  });
+});
