@@ -224,6 +224,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   let mode: 'ids' | 'query' = 'ids';
   let selectedIds = new Set<string>();
   let messages: readonly Message[] = [];
+  let lastInverse: unknown;
   const listeners = new Set<() => void>();
   const changed = (): void => listeners.forEach((l) => l());
 
@@ -353,7 +354,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
       { id: 'create-item', label: scope.kind === 'group' ? `New item in ${groupLabel(scope.group)}` : 'New item', enabled: true },
       remove,
       { id: 'delete', label: n > 0 ? `Delete ${plural(n, 'item')}${hidden ? ` (${hidden} hidden)` : ''}` : 'Delete items', destructive: true, ...needs('delete them') },
-      { id: 'revert', label: 'Undo', enabled: true },
+      { id: 'revert', label: 'Undo', enabled: lastInverse !== undefined, ...(lastInverse === undefined ? { reason: 'nothing to undo' } : {}), shortcut: 'Mod+Z' },
     ];
   };
 
@@ -375,8 +376,11 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   const finish = (r: WriteResult, verb: string, extra: Message[] = []): CommandResult => {
     dataChanged();
     messages = [...messagesOf(r, verb), ...extra];
+    const inverse = wrote(r) ? r.inverse : undefined;
+    // the one thing `revert` takes back without being handed an inverse (the app's own history may keep more)
+    lastInverse = verb === 'Undo' ? undefined : (inverse ?? lastInverse);
     changed();
-    return { ok: r.ok, messages, inverse: wrote(r) ? r.inverse : undefined };
+    return { ok: r.ok, messages, inverse };
   };
   const refuse = (text: string): CommandResult => {
     messages = [{ kind: 'error', text }];
@@ -432,7 +436,8 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     if (isRecord(rawArgs) && Object.getPrototypeOf(rawArgs) !== Object.prototype && Object.getPrototypeOf(rawArgs) !== null) for (const k of Object.keys(args)) if (!Object.hasOwn(rawArgs, k)) delete args[k];
     const cmd = commands().find((c) => c.id === id);
     if (!cmd) return refuse(`there is no command ${JSON.stringify(id)}`);
-    if (!cmd.enabled) return refuse(cmd.reason ?? `${cmd.label} is not available now`);
+    // an app that keeps its own history hands `revert` the inverse itself
+    if (!cmd.enabled && !(id === 'revert' && own(args, 'inverse') !== undefined)) return refuse(cmd.reason ?? `${cmd.label} is not available now`);
     const ids = selectedAll();
     switch (id) {
       case 'select-all':
@@ -525,7 +530,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         return finish(r, 'Delete');
       }
       case 'revert': {
-        const inverse = own(args, 'inverse');
+        const inverse = own(args, 'inverse') ?? lastInverse;
         if (inverse === undefined) return refuse('nothing to undo');
         return finish(revert(inverse), 'Undo');
       }
