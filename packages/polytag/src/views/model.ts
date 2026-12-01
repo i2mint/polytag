@@ -93,6 +93,12 @@ export interface CollectionPort<R extends object = Record<string, unknown>> {
   deleteItems(ids: readonly string[]): WriteResult;
   /** Undo a write; its own inverse (a redo) is in the result. */
   revert(inverse: unknown): WriteResult;
+  /**
+   * Take `remove` groups off and put `add` on, for these ids, in ONE write with one inverse (a move
+   * between columns). Optional: without it the model untags and then tags, and puts back what it
+   * took off from an item the tag was refused for.
+   */
+  retag?(ids: readonly string[], change: { readonly remove: readonly string[]; readonly add: string }): WriteResult;
   /** Vouch for an inverse this port made (the model otherwise takes back only inverses it handed out itself, so an app restoring its history after a reload says so here). */
   isInverse?(inverse: unknown): boolean;
   /** Tell the model the data changed (someone else wrote). Returns how to stop listening. */
@@ -184,6 +190,8 @@ export interface ViewModel<R extends object = Record<string, unknown>> {
   /** The selected rows the inspector shows (only those in view). */
   inspected(): readonly ItemRow<R>[];
   tagging(): readonly TagState[];
+  /** The groups the collection has (a board's columns, a tag menu's choices). */
+  groups(): readonly GroupInfo[];
   commands(): readonly CommandInfo[];
   dispatch(id: string, args?: Readonly<Record<string, unknown>>): CommandResult;
   subscribe(listener: () => void): () => void;
@@ -368,6 +376,9 @@ export function createViewModel<R extends object = Record<string, unknown>>(
       { id: 'untag', label: 'Remove a tag', ...needs('untag them') },
       { id: 'toggle-tag', label: 'Toggle a tag on the selection', ...needs('tag them') },
       { id: 'tag-new', label: 'Add a new tag', enabled: true },
+      view.layout.kind === 'board'
+        ? { id: 'move-to-column', label: `Move ${n > 0 ? plural(n, 'item') : 'items'}${hidden ? ` (${hidden} hidden)` : ''} to a ${view.layout.groupBy.family} column`, ...needs('move them') }
+        : { id: 'move-to-column', label: 'Move to a column', enabled: false, reason: 'only on a board' },
       { id: 'create-item', label: scope.kind === 'group' ? `New item in ${groupLabel(scope.group)}` : 'New item', enabled: true },
       remove,
       { id: 'delete', label: n > 0 ? `Delete ${plural(n, 'item')}${hidden ? ` (${hidden} hidden)` : ''}` : 'Delete items', destructive: true, ...needs('delete them') },
@@ -534,6 +545,55 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         const outside: Message[] = scope.kind === 'group' && into.length === 0 ? [{ kind: 'info', text: `the new item is outside ${groupLabel(scope.group)}: that group is computed` }] : [];
         return finish(safe('New item', () => port.createItem(record as Partial<R>, { groups: into })), 'New item', outside);
       }
+      case 'move-to-column': {
+        // the menu twin of dragging a card: the selection takes the column's tag and leaves the family's others
+        if (view.layout.kind !== 'board') return refuse('only on a board');
+        const family = view.layout.groupBy.family;
+        const target = groupArg(args);
+        const familyGroups = snapshot().groups.filter((g) => g.family === family && !g.smart);
+        if (!target || !familyGroups.some((g) => g.id === target)) return refuse(`${JSON.stringify(target ?? '')} is not a ${family} column`);
+        const chips = snapshot().chips;
+        const heldIn = (id: string): string[] => [...new Set((chips.get(id) ?? []).filter((c) => c.kind === 'static' && familyGroups.some((g) => g.id === c.group)).map((c) => c.group))];
+        // an item that already holds several of the family's tags is fixed by moving it to one: say what went
+        const dropped = ids.flatMap((i) => heldIn(i).filter((g) => g !== target).map((g) => `${i}:${g}`));
+        const note: Message[] = dropped.length && ids.some((i) => heldIn(i).length > 1) ? [{ kind: 'info', text: `removed ${[...new Set(ids.filter((i) => heldIn(i).length > 1).flatMap((i) => heldIn(i).filter((g) => g !== target).map((g) => groupLabel(g))))].join(', ')} from items that held several ${family} tags` }] : [];
+        const others = familyGroups.map((g) => g.id).filter((g) => g !== target);
+        if (port.retag) {
+          const r = safe('Move', () => port.retag!(ids, { remove: others, add: target }));
+          return finish(r, 'Move', note);
+        }
+        const parts: unknown[] = [];
+        const failed: PortFailure[] = [];
+        const was = new Map(ids.map((i) => [i, heldIn(i)] as const)); // what each item held, to put back
+        const untagged: string[] = [];
+        for (const gid of others) {
+          const holders = ids.filter((i) => was.get(i)!.includes(gid));
+          if (!holders.length) continue;
+          const r = safe('Move', () => port.untag(holders, gid));
+          failed.push(...r.failed);
+          if (r.succeeded.length) {
+            untagged.push(...r.succeeded);
+            if (r.inverse !== undefined) parts.push(r.inverse);
+          }
+        }
+        const tagged = safe('Move', () => port.tag(ids, target));
+        failed.push(...tagged.failed);
+        if (tagged.succeeded.length && tagged.inverse !== undefined) parts.push(tagged.inverse);
+        const now = new Set([...tagged.succeeded, ...ids.filter((i) => was.get(i)!.includes(target))]);
+        // refused for the target, yet already stripped of its other tags: put those back, so nobody loses a status
+        const stranded = [...new Set(untagged)].filter((i) => !now.has(i));
+        const messagesExtra: Message[] = [...note];
+        for (const gid of others) {
+          const back = stranded.filter((i) => was.get(i)!.includes(gid));
+          if (!back.length) continue;
+          const r = safe('Move', () => port.tag(back, gid));
+          if (r.succeeded.length && r.inverse !== undefined) parts.push(r.inverse);
+          if (r.failed.length || !r.ok) failed.push({ id: back[0]!, code: 'violation', message: `${back.join(', ')} lost ${groupLabel(gid)} and could not get it back` });
+          else messagesExtra.push({ kind: 'info', text: `${back.join(', ')} stayed in ${groupLabel(gid)}: it could not move`, ids: back });
+        }
+        const succeeded = [...new Set([...untagged, ...tagged.succeeded])];
+        return finish({ ok: failed.length === 0, succeeded, failed, inverse: parts.length ? new Composite(parts) : undefined }, 'Move', messagesExtra);
+      }
       case 'remove-from-scope': {
         const g = (scope as { group: string }).group;
         const r = safe('Remove', () => port.untag(ids, g));
@@ -585,6 +645,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     selection,
     inspected: () => rows().filter((r) => r.selected),
     tagging,
+    groups: () => snapshot().groups,
     commands,
     dispatch,
     subscribe(listener) {

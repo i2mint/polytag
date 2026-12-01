@@ -15,6 +15,7 @@
  */
 
 export type { Registry, RegistryOptions } from '../internal/registry.js';
+export * from './board.js';
 export * from './config.js';
 export * from './menu.js';
 export * from './link.js';
