@@ -38,7 +38,7 @@ const EXPECTED: Record<string, string[]> = {
     'InspectorConfigSchema', 'InteractionConfigSchema', 'LAYOUT_COMMANDS', 'LayoutConfigSchema', 'MAX_SAVED_VIEW_DEPTH', 'NavigatorConfigSchema',
     'NavigatorSurfaceSchema', 'SavedViewRecordSchema', 'SavedViewSchema', 'ShellSchema', 'TriageSourceSchema', 'VIEW_ENVELOPE', 'VIEW_LINK_KEY',
     'ViewConfigSchema', 'availableViews', 'boardOf', 'createViewMenu', 'createViewModel', 'datetimeAttr', 'defaultViewMenu', 'formatTime', 'inlineSavedViews', 'isDirty',
-    'lanesOf', 'namesSavedView', 'parseSavedView', 'parseTime', 'parseViewConfig', 'renderLayout', 'renderTimeline', 'resolveTriageSource', 'timelineModel', 'undatedText', 'viewFromLink', 'viewToLink', 'yearsOf',
+    'lanesOf', 'namesSavedView', 'parseSavedView', 'parseTime', 'parseViewConfig', 'renderLayout', 'renderShell', 'renderTimeline', 'resolveTriageSource', 'timelineModel', 'undatedText', 'viewFromLink', 'viewToLink', 'yearsOf',
   ],
 };
 
