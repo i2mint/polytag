@@ -109,8 +109,10 @@ export {
 export { type ExportScope, type ScopeOptions, scopeSpace } from './scope.js';
 export { type CollectionSeed, type SeedOptions, fromCollectionSeed, toCollectionSeed } from './collection-seed.js';
 export { type CapabilitiesOptions, capabilitiesOf } from './capabilities.js';
+export { type SeedPort, type SeedPortOptions, collectionPortOf } from './seed-port.js';
 export {
   type BackendConfig,
+  type MountedApp,
   type PolytagApp,
   type PolytagConfig,
   type PolytagData,

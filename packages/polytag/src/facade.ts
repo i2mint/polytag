@@ -32,18 +32,22 @@
 
 import { PROFILES, resolveProfile } from '@zodal/groups-core';
 import { capabilitiesOf } from './capabilities.js';
+import { collectionPortOf, type SeedPort } from './seed-port.js';
 import { type CollectionSeed, toCollectionSeed } from './collection-seed.js';
 import type { Diagnostic } from './grammar.js';
 import { readText, type ReadOptions } from './io.js';
 import { featuresOf } from './model/features.js';
-import type { SpaceSnapshot } from './model/snapshot.js';
+import type { SnapshotNode, SpaceSnapshot } from './model/snapshot.js';
 import {
   type CollectionCapabilities,
   type MenuItem,
   type ViewConfig,
+  type ViewModel,
   ViewConfigSchema,
   availableViews,
+  createViewModel,
   defaultViewMenu,
+  renderShell,
 } from './views/index.js';
 
 /** The profile of a group space: one of `@zodal/groups-core`'s `PROFILES`. */
@@ -86,6 +90,17 @@ export interface PolytagConfig {
 export interface PolytagSpace {
   readonly snapshot: SpaceSnapshot;
   readonly profile: SpaceProfile;
+  /** The caller named this profile (it is enforced when mounted); a suggested one is only a guess and is not. */
+  readonly declared?: boolean;
+}
+
+/** What `app.mount` returns: the model behind the drawing, the data as it is now, and how to stop. */
+export interface MountedApp {
+  readonly model: ViewModel<SnapshotNode>;
+  readonly port: SeedPort;
+  /** The collection with what was done in the view. The app's own `collection` is not touched. */
+  toSeed(): CollectionSeed;
+  destroy(): void;
 }
 
 export interface PolytagApp {
@@ -101,6 +116,8 @@ export interface PolytagApp {
   readonly viewId?: string;
   /** The ranked view menu for this collection, with what greys an entry out. */
   readonly viewMenu: readonly MenuItem[];
+  /** Draw the view over the data, in memory (a copy: `app.collection` is not changed by what is done there). `space` picks the group space whose edges are the memberships (default `groups`). */
+  mount(el: Element, options?: { readonly space?: string }): MountedApp;
   /** The code that reproduces this app: secrets as `process.env` references, never values. */
   toCode(): string;
 }
@@ -232,7 +249,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         diagnostics.push({ severity: 'warning', code: 'shape', message: `space '${name}' is declared ${profile}, but ${why}` });
       }
     }
-    Object.defineProperty(spaces, name, { value: { snapshot, profile }, enumerable: true, writable: true, configurable: true });
+    Object.defineProperty(spaces, name, { value: { snapshot, profile, declared: Boolean(wanted && wanted !== 'auto') }, enumerable: true, writable: true, configurable: true });
   }
 
   const primary = spaces.groups ?? spaces[names[0]!];
@@ -254,6 +271,29 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
     view,
     viewId,
     viewMenu,
+    mount(el, mountOptions = {}) {
+      const space = mountOptions.space ?? (spaces.groups ? 'groups' : names[0]);
+      const entry = space !== undefined ? spaces[space] : undefined;
+      if (!entry) throw new Error(`space ${JSON.stringify(mountOptions.space ?? '')} is not in the data; the data has: ${names.join(', ') || '(none)'}`);
+      const port = collectionPortOf(collection, { space, ...(entry.declared ? { profile: entry.profile } : {}) });
+      const model = createViewModel(port, view);
+      let shell;
+      try {
+        shell = renderShell(el, model, { profile: entry.profile });
+      } catch (error) {
+        model.dispose();
+        throw error;
+      }
+      return {
+        model,
+        port,
+        toSeed: () => port.toSeed(),
+        destroy() {
+          shell.destroy();
+          model.dispose();
+        },
+      };
+    },
     toCode: () => exportCode({ data, format, grammar, params, spaces, backend: config.backend, view, viewId }),
   };
 }

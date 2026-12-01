@@ -81,6 +81,8 @@ export interface CollectionPort<R extends object = Record<string, unknown>> {
   labelOf?(record: R): string;
   /** Extra text the filter may match (never fields the user cannot see). Default: none. */
   searchText?(record: R): string;
+  /** The value of a record's field a layout reads (a timeline's date). Default: `record[field]`. */
+  fieldOf?(record: R, field: string): unknown;
   /** Every group the item is in, as chips. */
   memberships(id: string): readonly Chip[];
   groups(): readonly GroupInfo[];
@@ -490,7 +492,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         const r = safe('Undo', () => port.revert(part));
         ok = ok && r.ok;
         failed.push(...r.failed);
-        if (r.inverse !== undefined) redo.unshift(r.inverse);
+        if (r.inverse !== undefined) redo.push(r.inverse);
       }
       return { ok, succeeded: ok ? ['undo'] : [], failed, inverse: issue(new Composite(redo)) };
     }
@@ -743,7 +745,8 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         continue;
       }
       seen.add(id);
-      wrapped.push({ id, [cfg.startField]: rec[cfg.startField], ...(cfg.endField ? { [cfg.endField]: rec[cfg.endField] } : {}) });
+      const val = (f: string): unknown => port.fieldOf?.(r, f) ?? rec[f];
+      wrapped.push({ id, [cfg.startField]: val(cfg.startField), ...(cfg.endField ? { [cfg.endField]: val(cfg.endField) } : {}) });
     }
     const m = timelineModel(wrapped as { id: string }[], { startField: cfg.startField, endField: cfg.endField });
     const inView = new Set(shown.map((r) => r.id));
