@@ -40,6 +40,19 @@ export type NavigatorConfig = z.infer<typeof NavigatorConfigSchema>;
 export const FamilyRefSchema = z.strictObject({ family: z.string().min(1) });
 export type FamilyRef = z.infer<typeof FamilyRefSchema>;
 
+/**
+ * Which items a triage view works through: the `untagged` ones, those a `query` matches (a text
+ * `filter`, as a saved view's), or those matched by the text filter of a saved view of THIS app (`savedView: id`; only its text filter counts, not its scope, sort or group). A
+ * saved view's id is local: it is never put in a share link (`inlineSavedViews` first turns it into
+ * the `query` it stands for, and a link that arrives naming one is refused).
+ */
+export const TriageSourceSchema = z.union([
+  z.literal('untagged'),
+  z.strictObject({ savedView: z.string().min(1) }),
+  z.strictObject({ query: z.strictObject({ filter: z.json().optional() }) }),
+]);
+export type TriageSource = z.infer<typeof TriageSourceSchema>;
+
 /** Slot 3: how the items in scope are drawn. Type-specific settings are required where the layout needs them. */
 export const LayoutConfigSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('table'), tagColumn: z.string().optional() }),
@@ -60,7 +73,7 @@ export const LayoutConfigSchema = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ kind: z.literal('calendar'), dateField: z.string().min(1), range: z.enum(['month', 'week']) }),
   z.strictObject({ kind: z.literal('timeline'), startField: z.string().min(1), endField: z.string().optional() }),
-  z.strictObject({ kind: z.literal('triage'), source: z.literal('untagged') }),
+  z.strictObject({ kind: z.literal('triage'), source: TriageSourceSchema }),
 ]);
 export type LayoutConfig = z.infer<typeof LayoutConfigSchema>;
 export type LayoutKind = LayoutConfig['kind'];
@@ -126,6 +139,69 @@ export const SavedViewSchema = z.strictObject({
     .optional(),
 });
 export type SavedView = z.infer<typeof SavedViewSchema>;
+
+/** A saved view with an id of its own, as an app keeps it. The id is local: it is never part of a `SavedView` (and so never in a link). */
+export const SavedViewRecordSchema = z.strictObject({ id: z.string().min(1), ...SavedViewSchema.shape });
+export type SavedViewRecord = z.infer<typeof SavedViewRecordSchema>;
+
+/** Does this lens name a saved view by its local id? */
+export function namesSavedView(view: ViewConfig): boolean {
+  const l = view.layout;
+  return l.kind === 'triage' && typeof l.source === 'object' && 'savedView' in l.source;
+}
+
+/** Longest chain of saved views followed (a source can name a saved view whose source names another...). */
+export const MAX_SAVED_VIEW_DEPTH = 32;
+
+/**
+ * What a triage source asks for: the text filter that narrows the unfiled items (`{}` for all of
+ * them), or why it cannot be read (a saved view that is not found, that could not be looked up, that
+ * loops back on itself, or that is nested too deeply). Only the text filter of a saved view is used:
+ * its scope, sort and group are not part of a queue of unfiled items. One definition, used by the
+ * model and by `inlineSavedViews`, so a shared link means the queue the sender saw.
+ */
+export function resolveTriageSource(
+  source: TriageSource,
+  resolve: (id: string) => SavedViewRecord | undefined,
+): { readonly text?: string } | { readonly problem: string } {
+  const textOf = (f: unknown): string | undefined => (typeof f === 'object' && f !== null && !Array.isArray(f) && typeof (f as { text?: unknown }).text === 'string' ? (f as { text: string }).text : undefined);
+  const seen: string[] = [];
+  let current: TriageSource = source;
+  for (;;) {
+    if (current === 'untagged') return {};
+    if ('query' in current) return { text: textOf(current.query.filter) };
+    const id: string = current.savedView;
+    if (seen.includes(id)) return { problem: `the saved views loop back on themselves (${[...seen, id].join(' → ')}): a cycle` };
+    if (seen.length >= MAX_SAVED_VIEW_DEPTH) return { problem: `saved views nested more than ${MAX_SAVED_VIEW_DEPTH} deep: ${seen.slice(0, 3).join(' → ')} → …` };
+    seen.push(id);
+    let rec: SavedViewRecord | undefined;
+    try {
+      rec = resolve(id);
+    } catch (error) {
+      return { problem: `the saved view ${JSON.stringify(id)} could not be read: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    if (!rec) return { problem: `there is no saved view ${JSON.stringify(id)}` };
+    const l: LayoutConfig = rec.viewConfig.layout;
+    if (l.kind === 'triage' && l.source !== 'untagged') {
+      current = l.source;
+      continue;
+    }
+    return { text: textOf(rec.filter) };
+  }
+}
+
+/**
+ * The lens with a saved-view reference replaced by the query it stands for (the saved view's text
+ * filter and nothing else of it), so it can go into a link. Throws when the reference cannot be
+ * resolved (not found, a cycle, too deep).
+ */
+export function inlineSavedViews(view: ViewConfig, resolve: (id: string) => SavedViewRecord | undefined): ViewConfig {
+  const l = view.layout;
+  if (l.kind !== 'triage' || typeof l.source !== 'object' || !('savedView' in l.source)) return view;
+  const r = resolveTriageSource(l.source, resolve);
+  if ('problem' in r) throw new Error(`${r.problem}: it cannot be put in a link`);
+  return { ...view, layout: { kind: 'triage', source: { query: r.text !== undefined ? { filter: { text: r.text } } : {} } } };
+}
 
 /** Parse and validate a view config; throws a `ZodError` naming every problem. */
 export const parseViewConfig = (raw: unknown): ViewConfig => ViewConfigSchema.parse(raw);

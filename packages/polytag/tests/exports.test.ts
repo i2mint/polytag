@@ -35,10 +35,10 @@ const EXPECTED: Record<string, string[]> = {
   './backends': ['createBackendCatalog'],
   './views': [
     'DEFAULT_INTERACTION', 'DEFAULT_VIEWS', 'FamilyRefSchema', 'FieldsConfigSchema', 'GAP_MESSAGES',
-    'InspectorConfigSchema', 'InteractionConfigSchema', 'LAYOUT_COMMANDS', 'LayoutConfigSchema', 'NavigatorConfigSchema',
-    'NavigatorSurfaceSchema', 'SavedViewSchema', 'ShellSchema', 'VIEW_ENVELOPE', 'VIEW_LINK_KEY',
-    'ViewConfigSchema', 'availableViews', 'boardOf', 'createViewMenu', 'createViewModel', 'datetimeAttr', 'defaultViewMenu', 'formatTime', 'isDirty',
-    'lanesOf', 'parseSavedView', 'parseTime', 'parseViewConfig', 'renderLayout', 'renderTimeline', 'timelineModel', 'undatedText', 'viewFromLink', 'viewToLink', 'yearsOf',
+    'InspectorConfigSchema', 'InteractionConfigSchema', 'LAYOUT_COMMANDS', 'LayoutConfigSchema', 'MAX_SAVED_VIEW_DEPTH', 'NavigatorConfigSchema',
+    'NavigatorSurfaceSchema', 'SavedViewRecordSchema', 'SavedViewSchema', 'ShellSchema', 'TriageSourceSchema', 'VIEW_ENVELOPE', 'VIEW_LINK_KEY',
+    'ViewConfigSchema', 'availableViews', 'boardOf', 'createViewMenu', 'createViewModel', 'datetimeAttr', 'defaultViewMenu', 'formatTime', 'inlineSavedViews', 'isDirty',
+    'lanesOf', 'namesSavedView', 'parseSavedView', 'parseTime', 'parseViewConfig', 'renderLayout', 'renderTimeline', 'resolveTriageSource', 'timelineModel', 'undatedText', 'viewFromLink', 'viewToLink', 'yearsOf',
   ],
 };
 
