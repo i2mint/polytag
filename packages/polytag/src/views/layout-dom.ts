@@ -45,6 +45,11 @@ export interface LayoutHandle {
 export const LAYOUT_COMMANDS = ['select-all', 'clear-selection', 'create-item', 'remove-from-scope', 'delete', 'revert'] as const;
 
 const mounted = new WeakMap<Element, LayoutHandle>();
+
+/** Stop and empty a layout drawn into `el`, if there is one (a shell does this before taking the element). */
+export function releaseLayout(el: Element): void {
+  mounted.get(el)?.destroy();
+}
 let instances = 0;
 
 const isTextTarget = (t: EventTarget | null): boolean => {

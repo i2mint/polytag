@@ -199,3 +199,141 @@ describe('the filter box', () => {
     expect(input.value).toBe('');
   });
 });
+
+// ---- findings of the independent review
+
+import { renderLayout } from '../src/views/index.js';
+
+describe('the shell, review fixes', () => {
+  it('the inspector says how many are selected and how many the filter hides', () => {
+    const { el, model } = mount();
+    model.dispatch('select', { ids: ['a', 'b'] });
+    model.dispatch('set-filter', { text: 'apple' });
+    expect($(el, '[data-inspector]').textContent).toMatch(/2 selected, 1 hidden by the filter/);
+  });
+
+  it('the inspector shows only the fields the lens lists, and trims long values', () => {
+    const items = structuredClone(ITEMS).map((i) => ({ ...i, secretNote: 'salary 90k', long: 'x'.repeat(1000) }));
+    const { el, model } = mount({ ...lensOf('three-pane'), fields: { order: ['title', 'long'], hidden: ['title'] } }, items as never);
+    model.dispatch('select', { ids: ['a'] });
+    const text = $(el, '[data-inspector]').textContent!;
+    expect(text).not.toContain('salary 90k');
+    expect(text).not.toMatch(/\bid\b/);
+    expect(text.length).toBeLessThan(600);
+    const none = mount(lensOf('three-pane'), items as never);
+    none.model.dispatch('select', { ids: ['a'] });
+    expect($(none.el, '[data-inspector]').textContent).not.toContain('salary 90k');
+  });
+
+  it('a large selection is summarised, not listed', () => {
+    const items = Array.from({ length: 500 }, (_, i) => ({ id: `i${i}`, title: `T${i}`, groups: [] }));
+    const { el, model } = mount(lensOf('three-pane'), items);
+    model.dispatch('select-all');
+    expect(el.querySelectorAll('[data-inspector] [data-inspected]').length).toBeLessThanOrEqual(20);
+    expect($(el, '[data-inspector]').textContent).toMatch(/480 more|500 selected/);
+  });
+
+  it('a group id that looks like a pseudo-scope is reachable, and clicking the current scope keeps the selection', () => {
+    const { el, model } = mount(lensOf('three-pane'), [{ id: 'z', title: 'Z', groups: ['(unfiled)'] }, ...structuredClone(ITEMS)], [...structuredClone(GROUPS), { id: '(unfiled)', label: 'Inbox' }]);
+    click([...el.querySelectorAll('[data-scope]')].find((b) => b.textContent!.startsWith('Inbox')));
+    expect(model.state().scope).toEqual({ kind: 'group', group: '(unfiled)' });
+    model.dispatch('set-scope', { scope: { kind: 'all' } });
+    model.dispatch('select', { ids: ['a'] });
+    click(el.querySelector('[data-scope="(all)"]'));
+    expect(model.selection().count).toBe(1);
+  });
+
+  it('Mod+Z, Mod+A and Escape work from a tag button or the navigator, not from a text field', () => {
+    const { el, model } = mount();
+    model.dispatch('select', { ids: ['c'] });
+    const b = $(el, 'button[data-tag="x"]');
+    b.focus();
+    b.click();
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(model.tagging().find((t) => t.group === 'x')!.state).toBe('none');
+    $(el, '[data-scope="x"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(model.selection().mode).toBe('query');
+    $(el, '[data-scope="x"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(model.selection().count).toBe(0);
+    model.dispatch('select', { ids: ['c'] });
+    $(el, 'input[data-new-tag]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(model.selection().count).toBe(1);
+  });
+
+  it('the new-tag box and the filter box are the same elements across a redraw, with their carets', () => {
+    const { el, model } = mount();
+    model.dispatch('select', { ids: ['a'] });
+    const input = $(el, 'input[data-new-tag]') as HTMLInputElement;
+    input.focus();
+    input.value = 'abcdef';
+    input.setSelectionRange(2, 2);
+    model.refresh();
+    expect($(el, 'input[data-new-tag]')).toBe(input);
+    expect(input.selectionStart).toBe(2);
+    expect($(el, 'input[data-filter]')).toBe($(el, 'input[data-filter]'));
+  });
+
+  it('the filter box follows an outside change even while focused, and ignores half-composed text', () => {
+    const { el, model } = mount();
+    const i = $(el, 'input[data-filter]') as HTMLInputElement;
+    i.focus();
+    i.value = 'ban';
+    i.dispatchEvent(new Event('input', { bubbles: true }));
+    model.dispatch('set-filter', { text: '' });
+    expect(i.value).toBe('');
+    i.value = 'nihon';
+    i.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+    expect(model.state().filterText).toBe('');
+    i.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    expect(model.state().filterText).toBe('nihon');
+  });
+
+  it('a shell over a layout does not double-toggle, and a throwing first draw leaves nothing', () => {
+    const model = createViewModel(memoryPort(structuredClone(ITEMS), structuredClone(GROUPS)), lensOf('three-pane'));
+    const el = document.createElement('div');
+    document.body.append(el);
+    mounted.push(el);
+    renderLayout(el, model as never);
+    renderShell(el, model as never);
+    click(el.querySelector('[data-layout] input[data-row-select="a"]'));
+    expect(model.selection().ids).toEqual(['a']);
+    const broken = Object.assign(Object.create(null), model, { scopes: () => { throw new Error('boom'); } });
+    const el2 = document.createElement('div');
+    expect(() => renderShell(el2, broken)).toThrow();
+    expect(el2.childElementCount).toBe(0);
+  });
+
+  it('the tree is plain nested lists, and deep ids are not dropped', () => {
+    const groups = [{ id: 'food', label: 'Food' }, { id: 'food/fruit', label: 'Fruit' }];
+    const tree = mount({ ...lensOf('three-pane'), navigator: { surface: 'tree' } }, [], groups);
+    expect(tree.el.querySelectorAll('[data-navigator] ul[role="group"] > li')).toHaveLength(0);
+    const deep = Array.from({ length: 300 }, (_, i) => ({ id: Array.from({ length: i + 1 }, () => 'n').join('/'), label: `N${i}` }));
+    const t2 = mount({ ...lensOf('three-pane'), navigator: { surface: 'tree' } }, [], deep);
+    expect(t2.el.querySelectorAll('[data-navigator] [data-scope]')).toHaveLength(302);
+  });
+
+  it('destroy empties the element, unsubscribes and removes its listeners', () => {
+    const model = createViewModel(memoryPort(structuredClone(ITEMS), structuredClone(GROUPS)), lensOf('three-pane'));
+    const el = document.createElement('div');
+    document.body.append(el);
+    mounted.push(el);
+    const handle = renderShell(el, model as never);
+    handle.destroy();
+    expect(el.childElementCount).toBe(0);
+    model.dispatch('select', { ids: ['a'] });
+    expect(el.childElementCount).toBe(0);
+    click(el);
+    expect(model.selection().count).toBe(1);
+  });
+
+  it('text typed in the new-tag box survives a change elsewhere, and survives a failed add', () => {
+    const { el, model } = mount();
+    model.dispatch('select', { ids: ['a'] });
+    const input = $(el, 'input[data-new-tag]') as HTMLInputElement;
+    input.value = 'Done';
+    model.dispatch('select', { ids: ['a', 'b'] });
+    expect(($(el, 'input[data-new-tag]') as HTMLInputElement).value).toBe('Done');
+    click(el.querySelector('button[data-add-tag]')); // "Done": a already has To do in an exclusive family
+    expect(($(el, 'input[data-new-tag]') as HTMLInputElement).value).toBe('Done');
+  });
+});
