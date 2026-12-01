@@ -16,11 +16,12 @@ export function memoryPort(
   let counter = 0;
   const snapshot = () => structuredClone(state);
   const fail = (id: string, code: string, message: string, fix?: string): PortFailure => ({ id, code, message, ...(fix ? { fix } : {}) });
-  const result = (before: unknown, done: string[], failed: PortFailure[]): WriteResult => ({
+  const result = (before: unknown, done: string[], failed: PortFailure[], created?: string): WriteResult => ({
     ok: failed.length === 0,
     succeeded: done,
     failed,
-    inverse: done.length ? before : undefined,
+    ...(created !== undefined ? { created } : {}),
+    inverse: done.length || created !== undefined ? before : undefined,
   });
   const labelOfGroup = (id: string) => state.groups.find((g) => g.id === id)?.label ?? id;
   const familyOf = (id: string) => state.groups.find((g) => g.id === id)?.family;
@@ -75,15 +76,15 @@ export function memoryPort(
     createGroup(name) {
       const before = snapshot();
       const id = name.trim().toLowerCase().replace(/\s+/g, '-');
-      if (state.groups.some((g) => g.id === id)) return result(before, [id], []); // already there: the same tag
+      if (state.groups.some((g) => g.id === id)) return result(before, [], [], id); // already there: the same tag
       state.groups.push({ id, label: name.trim() });
-      return result(before, [id], []);
+      return result(before, [], [], id);
     },
     createItem(record, { groups: into }) {
       const before = snapshot();
       const id = `new-${++counter}`;
       state.items.push({ id, title: record.title ?? 'Untitled', groups: [...into] });
-      return result(before, [id], []);
+      return result(before, [], [], id);
     },
     deleteItems(ids) {
       const before = snapshot();
@@ -93,7 +94,7 @@ export function memoryPort(
     revert(inverse) {
       const before = snapshot();
       state = structuredClone(inverse as typeof state);
-      return { ok: true, succeeded: ['revert'], failed: [], inverse: before };
+      return { ok: true, succeeded: [], failed: [], inverse: before };
     },
   };
 }

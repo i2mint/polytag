@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-export type Point = 'M1' | 'M2' | 'M3' | 'M4' | 'M5' | 'M6' | 'M7' | 'M8' | 'M9' | 'M10' | 'M11' | 'M12';
+export type Point = 'M1' | 'M1b' | 'M2' | 'M2b' | 'M3' | 'M4' | 'M5' | 'M6' | 'M7' | 'M8' | 'M9' | 'M10' | 'M11' | 'M12';
 
 export interface ContractRow {
   id: string;
@@ -57,8 +57,21 @@ const ids = (rows: ContractRow[]) => rows.map((r) => r.id).sort();
 
 export function describeViewContract(name: string, makeDriver: () => ContractDriver, { pending = [] }: ContractOptions = {}): void {
   const point = (p: Point, title: string, body: (d: ContractDriver) => void) => {
-    const run = () => body(makeDriver());
-    (pending.includes(p) ? it.fails : it)(`${p} ${title}${pending.includes(p) ? ' (pending)' : ''}`, run);
+    if (!pending.includes(p)) {
+      it(`${p} ${title}`, () => body(makeDriver()));
+      return;
+    }
+    // pending: an assertion must fail (any other error is a bug in the driver, not a missing feature),
+    // and when the point passes the run goes red until the entry is removed
+    it(`${p} ${title} (pending)`, () => {
+      try {
+        body(makeDriver());
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AssertionError') return;
+        throw error;
+      }
+      throw new Error(`${p} now passes: remove it from \`pending\``);
+    });
   };
 
   describe(`view contract: ${name}`, () => {
@@ -79,7 +92,7 @@ export function describeViewContract(name: string, makeDriver: () => ContractDri
       expect(d.header()).toBe('none');
     });
 
-    point('M2', 'select-all means all matching, and says how many', (d) => {
+    point('M2b', 'select-all means all matching, and says how many', (d) => {
       d.setFilter('cake');
       d.selectAllMatching();
       expect(d.liveText()).toMatch(/All 1 matching item selected/);
@@ -180,7 +193,7 @@ export function describeViewContract(name: string, makeDriver: () => ContractDri
       expect(d.roundTrip().scope).toBe('(unfiled)');
     });
 
-    point('M1', 'labels come out as text, never as markup', (d) => {
+    point('M1b', 'labels come out as text, never as markup', (d) => {
       const evil = d.rows().find((r) => r.id === 'd')!;
       expect(evil.label).toContain('<img');
     });
