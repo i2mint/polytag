@@ -37,7 +37,7 @@ const EXPECTED: Record<string, string[]> = {
     'DEFAULT_INTERACTION', 'DEFAULT_VIEWS', 'FamilyRefSchema', 'FieldsConfigSchema', 'GAP_MESSAGES',
     'InspectorConfigSchema', 'InteractionConfigSchema', 'LayoutConfigSchema', 'NavigatorConfigSchema',
     'NavigatorSurfaceSchema', 'SavedViewSchema', 'ShellSchema', 'VIEW_ENVELOPE', 'VIEW_LINK_KEY',
-    'ViewConfigSchema', 'availableViews', 'createViewMenu', 'datetimeAttr', 'defaultViewMenu', 'formatTime', 'isDirty',
+    'ViewConfigSchema', 'availableViews', 'createViewMenu', 'createViewModel', 'datetimeAttr', 'defaultViewMenu', 'formatTime', 'isDirty',
     'lanesOf', 'parseSavedView', 'parseTime', 'parseViewConfig', 'renderTimeline', 'timelineModel', 'viewFromLink', 'viewToLink',
   ],
 };

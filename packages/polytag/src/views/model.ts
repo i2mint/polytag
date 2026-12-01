@@ -1,0 +1,605 @@
+/**
+ * The headless view model (i2mint/polytag#3, slice S1): everything a view of a tagged
+ * collection does that is not drawing, behind one interface, so every layout and every
+ * renderer is tested by the same contract (`tests/contract/view-contract.ts`).
+ *
+ * A **`CollectionPort`** is the model's whole view of the data: items, their memberships as
+ * chips, the groups, and the writes (tag, untag, create, delete, revert), each returning
+ * what succeeded, what failed and why (already worded for a person), and an inverse that
+ * `revert` takes back. The port is tag-agnostic: a groups-collection adapter, an in-memory
+ * one for tests, or anything else fills it. The model never imports `@zodal/groups-*`.
+ *
+ * A **`ViewModel`** is built from a port and a `ViewConfig` (the lens). It holds the state a
+ * lens does not: scope (a group, `unfiled`, or everything), the text filter, the selection
+ * (an id set, or "everything matching"), staged messages. Everything a user can do is a
+ * **command** shaped like acture's `CommandRecord` (`{ id, label, enabled, reason?, destructive? }`),
+ * run with `dispatch(id, args)`; undo is the app's history running `revert` on the inverse a
+ * command returned (the model keeps no stack). A command that combines two writes (`tag-new`)
+ * returns an inverse the model made itself, which only `revert` of this model understands.
+ *
+ * What the model reads from the port is cached until a command changes something, the port
+ * says it changed (`subscribe`), or the caller says so (`refresh()`): a port with no
+ * `subscribe` that changes behind the model's back needs `refresh()`.
+ *
+ * The text filter searches the item's label and the port's `searchText`, and goes into a
+ * share link (`toSavedView`): do not put anything in it you would not put in a URL.
+ *
+ * Tag-agnostic: nothing here knows what a group space is beyond ids, labels and families.
+ */
+
+import { type SavedView, type ViewConfig, SavedViewSchema } from './config.js';
+
+/** Where a membership comes from; only a static one can be removed from here. */
+export type MembershipKind = 'static' | 'smart' | 'inherited';
+
+/** One chip on an item: a group it is in. */
+export interface Chip {
+  readonly group: string;
+  readonly label: string;
+  readonly kind: MembershipKind;
+  readonly removable: boolean;
+}
+
+/** A group the collection has. */
+export interface GroupInfo {
+  readonly id: string;
+  readonly label?: string;
+  /** The family the group is a tag of (`status`); an exclusive family allows one tag per item. */
+  readonly family?: string;
+  /** A smart (computed) group: shown, never assigned by hand. */
+  readonly smart?: boolean;
+}
+
+/** Why one item of a write was not done, worded for a person. */
+export interface PortFailure {
+  readonly id: string;
+  readonly code: string;
+  readonly message: string;
+  readonly fix?: string;
+}
+
+/**
+ * What a write did. `ok` is true exactly when nothing failed. `succeeded` holds the ids of the
+ * items the write was applied to; a new group or item is `created`. `inverse` is opaque: only
+ * `revert` reads it.
+ */
+export interface WriteResult {
+  readonly ok: boolean;
+  readonly succeeded: readonly string[];
+  readonly failed: readonly PortFailure[];
+  /** The id of the group or item the write made. */
+  readonly created?: string;
+  readonly inverse?: unknown;
+}
+
+/** The model's whole view of the data. */
+export interface CollectionPort<R extends object = Record<string, unknown>> {
+  list(): readonly R[];
+  idOf(record: R): string;
+  /** The text the item is known by. Default: the id. */
+  labelOf?(record: R): string;
+  /** Extra text the filter may match (never fields the user cannot see). Default: none. */
+  searchText?(record: R): string;
+  /** Every group the item is in, as chips. */
+  memberships(id: string): readonly Chip[];
+  groups(): readonly GroupInfo[];
+  tag(ids: readonly string[], group: string): WriteResult;
+  untag(ids: readonly string[], group: string): WriteResult;
+  /** A new group (tag) with this name; `created` has its id. */
+  createGroup(name: string): WriteResult;
+  /** A new item, in these groups; `created` has its id. */
+  createItem(record: Partial<R>, options: { readonly groups: readonly string[] }): WriteResult;
+  /** Delete items everywhere (not the same as taking them out of a group). */
+  deleteItems(ids: readonly string[]): WriteResult;
+  /** Undo a write; its own inverse (a redo) is in the result. */
+  revert(inverse: unknown): WriteResult;
+  /** Tell the model the data changed (someone else wrote). Returns how to stop listening. */
+  subscribe?(listener: () => void): () => void;
+}
+
+/** A scope: everything, what is in no group, or one group. */
+export type Scope = { readonly kind: 'all' } | { readonly kind: 'unfiled' } | { readonly kind: 'group'; readonly group: string };
+
+export interface ScopeEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly scope: Scope;
+  readonly count: number;
+}
+
+/** One row: an item as the layouts draw it. */
+export interface ItemRow<R extends object = Record<string, unknown>> {
+  readonly id: string;
+  readonly label: string;
+  readonly record: R;
+  readonly chips: readonly Chip[];
+  readonly selected: boolean;
+}
+
+export type TriState = 'none' | 'some' | 'all';
+
+export interface SelectionState {
+  /** `ids`: these items. `query`: everything matching the scope and filter, now and as they change. */
+  readonly mode: 'ids' | 'query';
+  readonly ids: readonly string[];
+  readonly count: number;
+  /** The header checkbox, over the rows now shown. */
+  readonly header: TriState;
+  /** Selected items the text filter hides (`keep-visible` keeps them selected). */
+  readonly hiddenSelectedCount: number;
+  /** What a screen reader hears. */
+  readonly liveText: string;
+}
+
+export interface TagState {
+  readonly group: string;
+  readonly label: string;
+  readonly state: TriState;
+  /** What choosing it does: `add X to 3 items`, `remove X from 5 items`. */
+  readonly delta: string;
+  readonly smart: boolean;
+}
+
+/** Shaped like acture's `CommandRecord`. */
+export interface CommandInfo {
+  readonly id: string;
+  readonly label: string;
+  readonly enabled: boolean;
+  /** Why it is not enabled. */
+  readonly reason?: string;
+  readonly destructive?: boolean;
+  readonly shortcut?: string;
+}
+
+export interface Message {
+  readonly kind: 'violation' | 'error' | 'info';
+  readonly text: string;
+  readonly fix?: string;
+  readonly ids?: readonly string[];
+}
+
+export interface CommandResult {
+  readonly ok: boolean;
+  readonly messages: readonly Message[];
+  /** What `revert` takes back; present when something changed. */
+  readonly inverse?: unknown;
+}
+
+export interface ViewState {
+  readonly scope: Scope;
+  readonly filterText: string;
+  readonly messages: readonly Message[];
+}
+
+export interface ViewModel<R extends object = Record<string, unknown>> {
+  readonly view: ViewConfig;
+  state(): ViewState;
+  /** The items in scope that match the filter. */
+  items(): readonly ItemRow<R>[];
+  /** Everything, Unfiled, and every group; Unfiled is always there. */
+  scopes(): readonly ScopeEntry[];
+  selection(): SelectionState;
+  /** The selected rows the inspector shows (only those in view). */
+  inspected(): readonly ItemRow<R>[];
+  tagging(): readonly TagState[];
+  commands(): readonly CommandInfo[];
+  dispatch(id: string, args?: Readonly<Record<string, unknown>>): CommandResult;
+  subscribe(listener: () => void): () => void;
+  /** Read the port again (it changed without saying so). */
+  refresh(): void;
+  /** Stop listening to the port. */
+  dispose(): void;
+  /** The state a link or a saved view carries (the lens, the scope and the text filter). Never an id of a local record. */
+  toSavedView(name: string): SavedView;
+  /** Take the scope and the text filter of a saved view; says in `state().messages` what it did not take. */
+  applySavedView(saved: SavedView): void;
+}
+
+export interface ViewModelOptions {
+  readonly scope?: Scope;
+  readonly filterText?: string;
+}
+
+const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+/** The ids of the two scopes that are not groups, in a saved view's `scope.group` and in `scopes()`; a command may also pass a `Scope` value, which cannot clash with a group. */
+const UNFILED = '(unfiled)';
+const ALL = '(all)';
+
+/** An inverse the model composed from two the port made. */
+class Composite {
+  constructor(readonly parts: readonly unknown[]) {}
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const own = (args: Record<string, unknown>, key: string): unknown => (Object.hasOwn(args, key) ? args[key] : undefined);
+
+/** Build the model of one view over a port. */
+export function createViewModel<R extends object = Record<string, unknown>>(
+  port: CollectionPort<R>,
+  view: ViewConfig,
+  options: ViewModelOptions = {},
+): ViewModel<R> {
+  let scope: Scope = options.scope ?? { kind: 'all' };
+  let filterText = options.filterText ?? '';
+  let mode: 'ids' | 'query' = 'ids';
+  let selectedIds = new Set<string>();
+  let messages: readonly Message[] = [];
+  const listeners = new Set<() => void>();
+  const changed = (): void => listeners.forEach((l) => l());
+
+  // ---- what is read from the port, once per change of the data ----
+  let epoch = 0;
+  interface Snapshot {
+    readonly records: readonly R[];
+    readonly ids: readonly string[];
+    readonly chips: ReadonlyMap<string, readonly Chip[]>;
+    readonly groups: readonly GroupInfo[];
+  }
+  let snap: (Snapshot & { epoch: number }) | undefined;
+  const snapshot = (): Snapshot => {
+    if (snap && snap.epoch === epoch) return snap;
+    const records = port.list();
+    const ids = records.map((r) => port.idOf(r));
+    const chips = new Map(ids.map((id) => [id, port.memberships(id)] as const));
+    snap = { epoch, records, ids, chips, groups: port.groups() };
+    return snap;
+  };
+  const dataChanged = (): void => {
+    epoch++;
+    rowsMemo = undefined;
+  };
+  const stop = port.subscribe?.(() => {
+    dataChanged();
+    changed();
+  });
+
+  const labelOf = (r: R): string => port.labelOf?.(r) ?? port.idOf(r);
+  const groupLabel = (id: string): string => snapshot().groups.find((g) => g.id === id)?.label ?? id;
+  const groupInfo = (id: string): GroupInfo | undefined => snapshot().groups.find((g) => g.id === id);
+  const isStaticChip = (c: Chip): boolean => c.kind === 'static';
+
+  const inScope = (id: string): boolean => {
+    if (scope.kind === 'all') return true;
+    const chips = snapshot().chips.get(id) ?? [];
+    if (scope.kind === 'unfiled') return !chips.some(isStaticChip);
+    const wanted = scope.group;
+    return chips.some((c) => c.group === wanted);
+  };
+
+  let rowsMemo: { key: string; scoped: ItemRow<R>[]; shown: ItemRow<R>[] } | undefined;
+  const base = (): { scoped: ItemRow<R>[]; shown: ItemRow<R>[] } => {
+    const s = snapshot();
+    const key = `${epoch}|${JSON.stringify(scope)}|${filterText}`;
+    if (rowsMemo?.key === key) return rowsMemo;
+    const needle = filterText.trim().toLowerCase();
+    const scoped = s.records
+      .filter((r) => inScope(port.idOf(r)))
+      .map((r): ItemRow<R> => ({ id: port.idOf(r), label: labelOf(r), record: r, chips: s.chips.get(port.idOf(r)) ?? [], selected: false }));
+    const shown = needle
+      ? scoped.filter((row) => `${row.label}\n${port.searchText?.(row.record) ?? ''}`.toLowerCase().includes(needle))
+      : scoped;
+    rowsMemo = { key, scoped, shown };
+    return rowsMemo;
+  };
+  /** The selected ids that are still in the scope (a scope change or a write that moved an item out drops it). */
+  const selectedAll = (): string[] => {
+    const { scoped, shown } = base();
+    if (mode === 'query') return shown.map((r) => r.id);
+    const inView = new Set(scoped.map((r) => r.id));
+    return [...selectedIds].filter((id) => inView.has(id));
+  };
+  const rows = (): ItemRow<R>[] => {
+    const { shown } = base();
+    return shown.map((r) => ({ ...r, selected: mode === 'query' || selectedIds.has(r.id) }));
+  };
+
+  const selection = (): SelectionState => {
+    const shown = rows();
+    const ids = selectedAll();
+    const visible = shown.filter((r) => r.selected).length;
+    const header: TriState = visible === 0 ? 'none' : visible === shown.length ? 'all' : 'some';
+    const hidden = mode === 'query' ? 0 : Math.max(0, ids.length - visible);
+    const liveText =
+      mode === 'query'
+        ? `All ${plural(ids.length, 'matching item')} selected`
+        : `${plural(ids.length, 'item')} selected${hidden ? `, ${hidden} hidden by the filter` : ''}`;
+    return { mode, ids, count: ids.length, header, hiddenSelectedCount: hidden, liveText };
+  };
+
+  const scopeGroupIsStatic = (): boolean => {
+    const s = scope;
+    if (s.kind !== 'group') return false;
+    const g = groupInfo(s.group);
+    return g !== undefined && !g.smart;
+  };
+
+  const tagging = (): TagState[] => {
+    const ids = selectedAll();
+    const { chips, groups } = snapshot();
+    const has = new Map<string, number>();
+    for (const id of ids) for (const c of new Set((chips.get(id) ?? []).filter(isStaticChip).map((c) => c.group))) has.set(c, (has.get(c) ?? 0) + 1);
+    return groups.map((g): TagState => {
+      const n = has.get(g.id) ?? 0;
+      const state: TriState = ids.length === 0 || n === 0 ? 'none' : n === ids.length ? 'all' : 'some';
+      const label = g.label ?? g.id;
+      const delta = ids.length === 0 ? `select items to tag them ${label}` : state === 'all' ? `remove ${label} from ${plural(ids.length, 'item')}` : `add ${label} to ${plural(ids.length - n, 'item')}`;
+      return { group: g.id, label, state, delta, smart: g.smart ?? false };
+    });
+  };
+
+  const commands = (): CommandInfo[] => {
+    const n = selectedAll().length;
+    const shownCount = rows().length;
+    const needs = (what: string): { enabled: boolean; reason?: string } => (n > 0 ? { enabled: true } : { enabled: false, reason: `select items to ${what}` });
+    const hidden = selection().hiddenSelectedCount;
+    let remove: CommandInfo;
+    if (!scopeGroupIsStatic()) remove = { id: 'remove-from-scope', label: 'Remove from this group', enabled: false, reason: 'only inside a group you can edit' };
+    else {
+      const g = (scope as { group: string }).group;
+      const ids = new Set(selectedAll());
+      const byHand = base().scoped.some((r) => ids.has(r.id) && r.chips.some((c) => c.group === g && isStaticChip(c)));
+      remove = { id: 'remove-from-scope', label: `Remove from ${groupLabel(g)}`, ...(n === 0 ? needs('remove them') : byHand ? { enabled: true } : { enabled: false, reason: `none of the selected items is in ${groupLabel(g)} by hand (it is computed, or comes from a parent group)` }) };
+    }
+    return [
+      { id: 'select-all', label: 'Select all matching', enabled: shownCount > 0, ...(shownCount ? {} : { reason: 'nothing to select' }), shortcut: 'Mod+A' },
+      { id: 'select', label: 'Select items', enabled: true },
+      { id: 'clear-selection', label: 'Clear selection', enabled: n > 0, ...(n > 0 ? {} : { reason: 'nothing is selected' }), shortcut: 'Escape' },
+      { id: 'set-scope', label: 'Go to a group', enabled: true },
+      { id: 'set-filter', label: 'Filter by text', enabled: true },
+      { id: 'tag', label: 'Add a tag', ...needs('tag them') },
+      { id: 'untag', label: 'Remove a tag', ...needs('untag them') },
+      { id: 'toggle-tag', label: 'Toggle a tag on the selection', ...needs('tag them') },
+      { id: 'tag-new', label: 'Add a new tag', enabled: true },
+      { id: 'create-item', label: scope.kind === 'group' ? `New item in ${groupLabel(scope.group)}` : 'New item', enabled: true },
+      remove,
+      { id: 'delete', label: n > 0 ? `Delete ${plural(n, 'item')}${hidden ? ` (${hidden} hidden)` : ''}` : 'Delete items', destructive: true, ...needs('delete them') },
+      { id: 'revert', label: 'Undo', enabled: true },
+    ];
+  };
+
+  // ---- writes ----
+  const messagesOf = (r: WriteResult, verb: string): Message[] => {
+    const out: Message[] = r.failed.map((f): Message => ({ kind: f.code === 'violation' ? 'violation' : 'error', text: f.message, fix: f.fix, ids: [f.id] }));
+    if (!r.ok && out.length === 0) out.push({ kind: 'error', text: `${verb} did not work, and nothing says why` });
+    if (r.failed.length > 0 && r.succeeded.length > 0) out.push({ kind: 'info', text: `${verb}: ${plural(r.succeeded.length, 'item')} done, ${r.failed.length} not` });
+    return out;
+  };
+  const wrote = (r: WriteResult): boolean => r.succeeded.length > 0 || r.created !== undefined;
+  const safe = (verb: string, run: () => WriteResult): WriteResult => {
+    try {
+      return run();
+    } catch (error) {
+      return { ok: false, succeeded: [], failed: [{ id: '', code: 'error', message: `${verb} failed: ${error instanceof Error ? error.message : String(error)}` }] };
+    }
+  };
+  const finish = (r: WriteResult, verb: string, extra: Message[] = []): CommandResult => {
+    dataChanged();
+    messages = [...messagesOf(r, verb), ...extra];
+    changed();
+    return { ok: r.ok, messages, inverse: wrote(r) ? r.inverse : undefined };
+  };
+  const refuse = (text: string): CommandResult => {
+    messages = [{ kind: 'error', text }];
+    changed();
+    return { ok: false, messages };
+  };
+  const done = (info: Message[] = []): CommandResult => {
+    messages = info;
+    changed();
+    return { ok: true, messages };
+  };
+  const groupArg = (args: Record<string, unknown>): string | undefined => {
+    const g = own(args, 'group');
+    return typeof g === 'string' && g !== '' ? g : undefined;
+  };
+  const knownGroup = (id: string): boolean => groupInfo(id) !== undefined;
+
+  /** Revert an inverse the port made, or one the model composed (parts undone in reverse order). */
+  const revert = (inverse: unknown): WriteResult => {
+    if (inverse instanceof Composite) {
+      const redo: unknown[] = [];
+      let ok = true;
+      const failed: PortFailure[] = [];
+      for (const part of [...inverse.parts].reverse()) {
+        const r = safe('Undo', () => port.revert(part));
+        ok = ok && r.ok;
+        failed.push(...r.failed);
+        if (r.inverse !== undefined) redo.unshift(r.inverse);
+      }
+      return { ok, succeeded: ok ? ['undo'] : [], failed, inverse: new Composite(redo) };
+    }
+    return safe('Undo', () => port.revert(inverse));
+  };
+
+  const parseScope = (args: Record<string, unknown>): Scope | string => {
+    const s = own(args, 'scope');
+    if (isRecord(s)) {
+      if (s.kind === 'all') return { kind: 'all' };
+      if (s.kind === 'unfiled') return { kind: 'unfiled' };
+      if (s.kind === 'group' && typeof s.group === 'string') return knownGroup(s.group) ? { kind: 'group', group: s.group } : `there is no group ${JSON.stringify(s.group)}`;
+      return 'a scope is { kind: "all" | "unfiled" | "group", group? }';
+    }
+    const g = groupArg(args);
+    if (g === ALL) return { kind: 'all' };
+    if (g === UNFILED) return { kind: 'unfiled' };
+    if (g === undefined) return 'say which group (group, or scope: { kind })';
+    return knownGroup(g) ? { kind: 'group', group: g } : `there is no group ${JSON.stringify(g)}`;
+  };
+
+  const dispatch = (id: string, rawArgs?: Readonly<Record<string, unknown>>): CommandResult => {
+    const args: Record<string, unknown> = isRecord(rawArgs) ? { ...rawArgs } : {};
+    // Object.hasOwn on the copy: a prototype's `group` does not count (a spread copies own keys only)
+    if (isRecord(rawArgs) && Object.getPrototypeOf(rawArgs) !== Object.prototype && Object.getPrototypeOf(rawArgs) !== null) for (const k of Object.keys(args)) if (!Object.hasOwn(rawArgs, k)) delete args[k];
+    const cmd = commands().find((c) => c.id === id);
+    if (!cmd) return refuse(`there is no command ${JSON.stringify(id)}`);
+    if (!cmd.enabled) return refuse(cmd.reason ?? `${cmd.label} is not available now`);
+    const ids = selectedAll();
+    switch (id) {
+      case 'select-all':
+        mode = 'query';
+        selectedIds = new Set();
+        return done();
+      case 'clear-selection':
+        mode = 'ids';
+        selectedIds = new Set();
+        return done();
+      case 'set-scope': {
+        const next = parseScope(args);
+        if (typeof next === 'string') return refuse(next);
+        scope = next;
+        mode = 'ids';
+        selectedIds = new Set(); // a new scope is a new list: nothing carries over
+        return done();
+      }
+      case 'set-filter': {
+        const text = own(args, 'text');
+        filterText = typeof text === 'string' ? text : '';
+        if (mode === 'ids' && view.interaction.selectionAcrossFilter === 'drop') {
+          const shown = new Set(base().shown.map((r) => r.id));
+          selectedIds = new Set([...selectedIds].filter((i) => shown.has(i)));
+        }
+        return done();
+      }
+      case 'select': {
+        const wanted = own(args, 'ids');
+        if (!Array.isArray(wanted) || !wanted.every((i) => typeof i === 'string')) return refuse('select needs ids: an array of item ids');
+        const how = own(args, 'how') === 'add' || own(args, 'how') === 'toggle' ? (own(args, 'how') as 'add' | 'toggle') : 'replace';
+        const shown = new Set(base().shown.map((r) => r.id));
+        const next = how === 'replace' ? new Set<string>() : new Set(selectedAll());
+        const dropped: string[] = [];
+        for (const i of wanted as string[]) {
+          if (!shown.has(i)) {
+            dropped.push(i);
+            continue;
+          }
+          if (how === 'toggle' && next.has(i)) next.delete(i);
+          else next.add(i);
+        }
+        mode = 'ids';
+        selectedIds = next;
+        return done(dropped.length ? [{ kind: 'info', text: `${plural(dropped.length, 'item')} not in view, not selected`, ids: dropped.slice(0, 20) }] : []);
+      }
+      case 'tag':
+      case 'untag': {
+        const g = groupArg(args);
+        if (!g) return refuse('say which tag');
+        return finish(safe(id, () => (id === 'tag' ? port.tag(ids, g) : port.untag(ids, g))), id === 'tag' ? 'Tag' : 'Untag');
+      }
+      case 'toggle-tag': {
+        const g = groupArg(args);
+        const t = tagging().find((x) => x.group === g);
+        if (!g || !t) return refuse('say which tag');
+        return finish(safe('Tag', () => (t.state === 'all' ? port.untag(ids, g) : port.tag(ids, g))), 'Tag');
+      }
+      case 'tag-new': {
+        const raw = own(args, 'name');
+        const name = typeof raw === 'string' ? raw.trim() : '';
+        if (!name) return refuse('a tag needs a name');
+        const existing = snapshot().groups.find((g) => (g.label ?? g.id).toLowerCase() === name.toLowerCase());
+        const made = existing ? undefined : safe('New tag', () => port.createGroup(name));
+        if (made && (!made.ok || made.created === undefined)) return finish(made, 'New tag');
+        const group = existing?.id ?? made!.created!;
+        if (ids.length === 0) return finish(made ?? { ok: true, succeeded: [], failed: [] }, 'New tag');
+        const tagged = safe('Tag', () => port.tag(ids, group));
+        const parts = [made?.inverse, tagged.succeeded.length ? tagged.inverse : undefined].filter((p) => p !== undefined);
+        return finish({ ...tagged, created: made?.created, inverse: parts.length ? new Composite(parts) : undefined }, 'Tag');
+      }
+      case 'create-item': {
+        const given = own(args, 'record');
+        const { id: _id, groups: _groups, ...record } = (isRecord(given) ? given : {}) as Record<string, unknown>;
+        const into = scope.kind === 'group' && scopeGroupIsStatic() ? [scope.group] : [];
+        const outside: Message[] = scope.kind === 'group' && into.length === 0 ? [{ kind: 'info', text: `the new item is outside ${groupLabel(scope.group)}: that group is computed` }] : [];
+        return finish(safe('New item', () => port.createItem(record as Partial<R>, { groups: into })), 'New item', outside);
+      }
+      case 'remove-from-scope': {
+        const g = (scope as { group: string }).group;
+        const r = safe('Remove', () => port.untag(ids, g));
+        mode = 'ids';
+        selectedIds = new Set();
+        return finish(r, 'Remove');
+      }
+      case 'delete': {
+        const r = safe('Delete', () => port.deleteItems(ids));
+        mode = 'ids';
+        selectedIds = new Set();
+        return finish(r, 'Delete');
+      }
+      case 'revert': {
+        const inverse = own(args, 'inverse');
+        if (inverse === undefined) return refuse('nothing to undo');
+        return finish(revert(inverse), 'Undo');
+      }
+      default:
+        return refuse(`${cmd.label} is not implemented`);
+    }
+  };
+
+  const scopes = (): ScopeEntry[] => {
+    const { ids, chips, groups } = snapshot();
+    const inGroup = new Map<string, number>();
+    let unfiled = 0;
+    for (const id of ids) {
+      const cs = chips.get(id) ?? [];
+      if (!cs.some(isStaticChip)) unfiled++;
+      for (const g of new Set(cs.map((c) => c.group))) inGroup.set(g, (inGroup.get(g) ?? 0) + 1);
+    }
+    return [
+      { id: ALL, label: 'All items', scope: { kind: 'all' }, count: ids.length },
+      { id: UNFILED, label: 'Unfiled', scope: { kind: 'unfiled' }, count: unfiled },
+      ...groups.map((g): ScopeEntry => ({ id: g.id, label: g.label ?? g.id, scope: { kind: 'group', group: g.id }, count: inGroup.get(g.id) ?? 0 })),
+    ];
+  };
+
+  return {
+    view,
+    state: () => ({ scope, filterText, messages }),
+    items: rows,
+    scopes,
+    selection,
+    inspected: () => rows().filter((r) => r.selected),
+    tagging,
+    commands,
+    dispatch,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    refresh() {
+      dataChanged();
+      changed();
+    },
+    dispose() {
+      stop?.();
+      listeners.clear();
+    },
+    toSavedView(name) {
+      // a group scope shows smart and inherited members too, so the flags say so
+      const scopePart = scope.kind === 'group' ? { group: scope.group, descendants: true, includeSmart: true } : scope.kind === 'unfiled' ? { group: UNFILED, descendants: false, includeSmart: false } : undefined;
+      return SavedViewSchema.parse({
+        name: name.trim() === '' ? 'View' : name,
+        viewConfig: view,
+        ...(filterText ? { filter: { text: filterText } } : {}),
+        ...(scopePart ? { scope: scopePart } : {}),
+      });
+    },
+    applySavedView(saved) {
+      const g = saved.scope?.group;
+      const info: Message[] = [];
+      if (g === undefined || g === ALL) scope = { kind: 'all' };
+      else if (g === UNFILED) scope = { kind: 'unfiled' };
+      else if (knownGroup(g)) scope = { kind: 'group', group: g };
+      else {
+        scope = { kind: 'all' };
+        info.push({ kind: 'info', text: `the group ${JSON.stringify(g)} of this view no longer exists: showing everything` });
+      }
+      const f = saved.filter;
+      filterText = isRecord(f) && typeof f.text === 'string' ? f.text : '';
+      const unapplied = [saved.sort ? 'sort' : '', saved.group ? 'group' : '', JSON.stringify(saved.viewConfig) !== JSON.stringify(view) ? 'the lens (viewConfig)' : ''].filter(Boolean);
+      if (unapplied.length) info.push({ kind: 'info', text: `not applied by this model: ${unapplied.join(', ')} (build the model with that lens to change it)` });
+      mode = 'ids';
+      selectedIds = new Set();
+      messages = info;
+      changed();
+    },
+  };
+}
