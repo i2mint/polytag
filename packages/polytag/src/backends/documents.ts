@@ -24,6 +24,17 @@ export interface FetchReply {
   readonly status: number;
   readonly ok: boolean;
   text(): Promise<string>;
+  /** Read for the `ETag`, when the server sends one. */
+  readonly headers?: { get(name: string): string | null };
+}
+
+/** Someone else changed the document since it was read: load it again before saving. */
+export class BackendConflictError extends Error {
+  readonly code = 'conflict';
+  constructor(message: string) {
+    super(message);
+    this.name = 'BackendConflictError';
+  }
 }
 export type FetchLike = (url: string, init: { method: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<FetchReply>;
 
@@ -99,9 +110,12 @@ const localStorageBackend: BackendDescriptor<z.infer<typeof localStorageOptions>
   create: async ({ storageKey }, env) => {
     const storage = env.storage;
     if (!storage) throw new Error('the localStorage backend is not available here (no storage)');
+    // the raw text we last read or wrote: a write is refused if the stored text is no longer that
+    let known: string | null | undefined;
     return {
       load: async () => {
         const raw = storage.getItem(storageKey);
+        known = raw;
         if (raw === null) return undefined;
         try {
           return JSON.parse(raw) as unknown;
@@ -110,9 +124,15 @@ const localStorageBackend: BackendDescriptor<z.infer<typeof localStorageOptions>
         }
       },
       save: async (d) => {
+        const text = JSON.stringify(d);
         try {
-          storage.setItem(storageKey, JSON.stringify(d));
+          if (known !== undefined && storage.getItem(storageKey) !== known) {
+            throw new BackendConflictError(`the document under ${JSON.stringify(storageKey)} changed elsewhere since it was read: load it again before saving`);
+          }
+          storage.setItem(storageKey, text);
+          known = text;
         } catch (error) {
+          if (error instanceof BackendConflictError) throw error;
           throw new Error(`localStorage backend: ${error instanceof Error ? error.message : String(error)}`);
         }
       },
@@ -120,24 +140,45 @@ const localStorageBackend: BackendDescriptor<z.infer<typeof localStorageOptions>
   },
 };
 
-const httpOptions = z.strictObject({
-  url: z.string().refine((u) => {
+const SECRET_QUERY_KEY = /(token|secret|sig|signature|key|password|passwd|auth|credential)/i;
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+const httpOptions = z
+  .strictObject({
+    url: z.string().superRefine((u, ctx) => {
+      let url: URL;
+      try {
+        url = new URL(u);
+      } catch {
+        ctx.addIssue({ code: 'custom', message: 'url must be an absolute http or https address' });
+        return;
+      }
+      if (!['http:', 'https:'].includes(url.protocol)) ctx.addIssue({ code: 'custom', message: 'url must be an absolute http or https address' });
+      if (url.username || url.password) ctx.addIssue({ code: 'custom', message: 'put credentials in headers, not in the url' });
+      for (const k of url.searchParams.keys()) if (SECRET_QUERY_KEY.test(k)) ctx.addIssue({ code: 'custom', message: 'put credentials in headers, not in the url query' });
+    }),
+    headers: z.record(z.string(), z.string()).optional(),
+    maxBytes: z.number().int().positive().max(64_000_000).optional(),
+    timeoutMs: z.number().int().positive().max(120_000).optional(),
+    allowInsecure: z.boolean().optional(),
+  })
+  .superRefine((o, ctx) => {
+    let url: URL | undefined;
     try {
-      return ['http:', 'https:'].includes(new URL(u).protocol);
+      url = new URL(o.url);
     } catch {
-      return false;
+      return;
     }
-  }, 'url must be an absolute http or https address'),
-  headers: z.record(z.string(), z.string()).optional(),
-  maxBytes: z.number().int().positive().max(64_000_000).optional(),
-  timeoutMs: z.number().int().positive().max(120_000).optional(),
-});
+    if (url.protocol === 'http:' && !LOOPBACK.has(url.hostname) && !o.allowInsecure && o.headers && Object.keys(o.headers).length) {
+      ctx.addIssue({ code: 'custom', path: ['url'], message: 'headers (credentials) are only sent over https; use https, the local machine, or allowInsecure' });
+    }
+  });
+const byteLength = (text: string): number => new TextEncoder().encode(text).length;
 const httpBackend: BackendDescriptor<z.infer<typeof httpOptions>> = {
   name: 'http',
   label: 'Web address (GET and PUT one JSON document)',
   runtimes: ['any'],
   fields: [
-    { name: 'url', label: 'Address', type: 'string', required: true },
+    { name: 'url', label: 'Address', type: 'string', required: true, secret: true },
     { name: 'headers', label: 'Headers (credentials go here)', type: 'headers', secret: true },
     { name: 'maxBytes', label: 'Largest document, in bytes', type: 'number' },
     { name: 'timeoutMs', label: 'Timeout, in milliseconds', type: 'number' },
@@ -147,46 +188,65 @@ const httpBackend: BackendDescriptor<z.infer<typeof httpOptions>> = {
   create: async (options, env) => {
     const doFetch = env.fetch;
     if (!doFetch) throw new Error('the http backend is not available here (no fetch)');
-    const where = (() => {
-      const u = new URL(options.url);
-      return `${u.origin}${u.pathname}`; // never the query string or credentials
-    })();
+    const parsed = new URL(options.url);
+    const where = `${parsed.origin}${parsed.pathname}`; // never the query string or credentials
     const maxBytes = options.maxBytes ?? 8_000_000;
     const timeoutMs = options.timeoutMs ?? 15_000;
-    const call = async (method: string, body?: string): Promise<FetchReply> => {
+    // what must never appear in a message: the address as given, its query, every header value
+    const secrets = [options.url, parsed.search, ...Object.values(options.headers ?? {})].filter((x) => x.length > 2).sort((a, b) => b.length - a.length);
+    const scrub = (text: string): string => secrets.reduce((t, x) => t.split(x).join('[redacted]'), text);
+    let etag: string | undefined;
+    /** One request, the body read inside the same time limit. */
+    const request = async (method: string, body?: string): Promise<{ reply: FetchReply; text?: string }> => {
       const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
-      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
-      try {
-        return await doFetch(options.url, {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const limit = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          controller?.abort();
+          reject(new Error(`timed out after ${timeoutMs} ms`));
+        }, timeoutMs);
+      });
+      const work = (async () => {
+        const reply = await doFetch(options.url, {
           method,
-          headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(options.headers ?? {}) },
+          headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(options.headers ?? {}), ...(method === 'PUT' && etag ? { 'If-Match': etag } : {}) },
           ...(body !== undefined ? { body } : {}),
           ...(controller ? { signal: controller.signal } : {}),
         });
+        return method === 'GET' && reply.ok ? { reply, text: await reply.text() } : { reply };
+      })();
+      work.catch(() => {}); // a late failure after the time limit is not unhandled
+      try {
+        return await Promise.race([work, limit]);
       } catch (error) {
-        throw new Error(`http backend: ${method} ${where} failed: ${error instanceof Error ? error.message : String(error)}`);
+        throw new Error(scrub(`http backend: ${method} ${where} failed: ${error instanceof Error ? error.message : String(error)}`));
       } finally {
         if (timer) clearTimeout(timer);
       }
     };
     return {
       load: async () => {
-        const r = await call('GET');
-        if (r.status === 404) return undefined;
-        if (!r.ok) throw new Error(`http backend: GET ${where} answered ${r.status}`);
-        const text = await r.text();
-        if (text.length > maxBytes) throw new Error(`http backend: the document is larger than ${maxBytes} bytes`);
+        const { reply, text } = await request('GET');
+        if (reply.status === 404) {
+          etag = undefined;
+          return undefined;
+        }
+        if (!reply.ok) throw new Error(`http backend: GET ${where} answered ${reply.status}`);
+        etag = reply.headers?.get('etag') ?? undefined;
+        if (byteLength(text ?? '') > maxBytes) throw new Error(`http backend: the document is larger than ${maxBytes} bytes`);
         try {
-          return JSON.parse(text) as unknown;
+          return JSON.parse(text ?? '') as unknown;
         } catch {
           throw new Error(`http backend: the answer of ${where} is not JSON`);
         }
       },
       save: async (d) => {
         const body = JSON.stringify(d);
-        if (body.length > maxBytes) throw new Error(`http backend: the document is larger than ${maxBytes} bytes`);
-        const r = await call('PUT', body);
-        if (!r.ok) throw new Error(`http backend: PUT ${where} answered ${r.status}`);
+        if (byteLength(body) > maxBytes) throw new Error(`http backend: the document is larger than ${maxBytes} bytes`);
+        const { reply } = await request('PUT', body);
+        if (reply.status === 412) throw new BackendConflictError(`the document at ${where} changed elsewhere since it was read: load it again before saving`);
+        if (!reply.ok) throw new Error(`http backend: PUT ${where} answered ${reply.status}`);
+        etag = reply.headers?.get('etag') ?? undefined;
       },
     };
   },

@@ -107,6 +107,8 @@ export interface MountedApp {
 
 /** What `app.open` returns: a mounted app that saves to its backend. */
 export interface OpenedApp extends MountedApp {
+  /** True when what the backend holds could not be used: the view shows the app's own data and does not save (so nothing of theirs is overwritten). */
+  readonly readOnly: boolean;
   /** Resolves when the saves asked for so far are done (a failed save is in `onError`, not thrown). */
   flush(): Promise<void>;
 }
@@ -117,6 +119,10 @@ export interface OpenOptions {
   readonly env?: BackendEnv;
   /** Backends to choose from. Default `defaultBackends()`. */
   readonly catalog?: Registry<BackendDescriptor<any>>;
+  /** What to do when the stored document is not a usable collection: `readonly` (default) shows the app's own data and never saves; `replace` saves the app's data over it. */
+  readonly onInvalidStored?: 'readonly' | 'replace';
+  /** More records than this are not drawn (reported, read-only). Default 20000. */
+  readonly maxRecords?: number;
   /** Called with a backend problem (a stored document that is not a collection, a failed save). */
   readonly onError?: (error: Error) => void;
 }
@@ -194,6 +200,12 @@ function checkSeed(seed: unknown): asserts seed is CollectionSeed {
     if (!isObject(space) || !Array.isArray(space.nodes) || !Array.isArray(space.edges)) {
       throw new Error(`data.seed: space '${name}' needs \`nodes\` and \`edges\` arrays`);
     }
+    if (!space.nodes.every((n) => isObject(n) && typeof n.id === 'string' && (n.family === undefined || (isObject(n.family) && typeof n.family.maxPerItem === 'number' && n.family.maxPerItem >= 1)))) {
+      throw new Error(`data.seed: the nodes of space '${name}' must be { id, ... } (a family needs maxPerItem of at least 1)`);
+    }
+    if (!space.edges.every((e) => isObject(e) && typeof e.parent === 'string' && typeof e.child === 'string')) {
+      throw new Error(`data.seed: the edges of space '${name}' must be { parent, child, ... }`);
+    }
   }
 }
 
@@ -211,6 +223,20 @@ function resolveView(view: PolytagConfig['view'], menu: readonly MenuItem[]): { 
   const first = menu.find((m) => m.enabled && m.suggested && m.config) ?? menu.find((m) => m.enabled && m.config);
   if (!first?.config) throw new Error('no view of the menu is available for this collection');
   return { view: first.config, viewId: first.id };
+}
+
+/** The page's storage and fetch, read only when the backend needs them (a blocked storage must not stop another backend). */
+function defaultEnv(backend: string): BackendEnv {
+  const g = globalThis as { localStorage?: BackendEnv['storage']; fetch?: unknown };
+  let storage: BackendEnv['storage'];
+  if (backend === 'localStorage') {
+    try {
+      storage = g.localStorage;
+    } catch {
+      storage = undefined;
+    }
+  }
+  return { ...(storage ? { storage } : {}), ...(typeof g.fetch === 'function' ? { fetch: g.fetch.bind(globalThis) as never } : {}) };
 }
 
 /** The one call. Rejects (with the diagnostics) when the data does not read, and on a config that does not fit. */
@@ -322,43 +348,85 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       if (!config.backend) throw new Error('open needs a backend in the configuration (polytag({ backend: { name, options } })); use mount for an in-memory view');
       let chosen: BackendConfig = config.backend;
       if (chosen.name === 'bifurcated') chosen = (chosen.options as { metadata: BackendConfig }).metadata; // the document is the metadata
-      const g = globalThis as { localStorage?: BackendEnv['storage']; fetch?: unknown };
-      const env: BackendEnv = openOptions.env ?? { ...(g.localStorage ? { storage: g.localStorage } : {}), ...(typeof g.fetch === 'function' ? { fetch: g.fetch.bind(globalThis) as never } : {}) };
+      const env: BackendEnv = openOptions.env ?? defaultEnv(chosen.name);
+      const report = (error: unknown): void => {
+        const e = error instanceof Error ? error : new Error(String(error));
+        try {
+          (openOptions.onError ?? ((x: Error) => console.error('polytag:', x.message)))(e);
+        } catch {
+          /* a throwing handler must not stop saving */
+        }
+      };
       const store = await createBackend(openOptions.catalog ?? defaultBackends(), chosen.name, chosen.options, env);
-      const report = (error: unknown): void => openOptions.onError?.(error instanceof Error ? error : new Error(String(error)));
+      const wanted = openOptions.space ?? (spaces.groups ? 'groups' : names[0]);
+      const maxRecords = openOptions.maxRecords ?? 20_000;
       let seed = collection;
-      const stored = await store.load();
+      let readOnly = false;
+      let stored: unknown;
+      try {
+        stored = await store.load();
+      } catch (error) {
+        // a document that cannot even be read is not overwritten either
+        report(error);
+        readOnly = openOptions.onInvalidStored !== 'replace';
+      }
       if (stored !== undefined) {
+        let problem: string | undefined;
         try {
           checkSeed(stored);
-          seed = stored;
-        } catch {
-          report(new Error('the stored document is not a collection: using the data the app was given'));
+          if (wanted !== undefined && !Object.hasOwn(stored.spaces, wanted)) problem = `it has no space ${JSON.stringify(wanted)} (it has: ${Object.keys(stored.spaces).join(', ') || 'none'})`;
+          else if (stored.records.length > maxRecords) problem = `it has more than ${maxRecords} records`;
+        } catch (error) {
+          problem = error instanceof Error ? error.message : String(error);
         }
+        if (problem) {
+          report(new Error(`the stored document is not a collection this view can use (${problem})`));
+          readOnly = openOptions.onInvalidStored !== 'replace';
+        } else seed = stored as CollectionSeed;
       }
-      const mounted = mountOver(seed, el, openOptions.space);
+      let mounted: MountedApp;
+      try {
+        mounted = mountOver(seed, el, openOptions.space);
+      } catch (error) {
+        if (seed === collection) throw error;
+        report(error);
+        seed = collection;
+        readOnly = openOptions.onInvalidStored !== 'replace';
+        mounted = mountOver(seed, el, openOptions.space);
+      }
       let alive = true;
       let queued = false;
       let chain: Promise<void> = Promise.resolve();
+      let lastSaved = readOnly ? undefined : JSON.stringify(mounted.toSeed());
+      const write = (): void => {
+        const text = JSON.stringify(mounted.toSeed());
+        if (text === lastSaved) return; // looking is not a change: do not write (and do not erase another writer's)
+        const doc = JSON.parse(text) as unknown;
+        lastSaved = text;
+        chain = chain.then(() => store.save(doc)).catch((error) => {
+          lastSaved = undefined; // the next change tries again with the whole state
+          report(error);
+        });
+      };
       const save = (): void => {
         if (queued || !alive) return;
         queued = true;
         queueMicrotask(() => {
           queued = false;
-          if (!alive) return;
-          const doc = mounted.toSeed();
-          chain = chain.then(() => store.save(doc)).catch(report);
+          if (alive) write();
         });
       };
-      const off = mounted.model.subscribe(save);
+      const off = readOnly ? () => {} : mounted.model.subscribe(save);
       return {
         ...mounted,
+        readOnly,
         flush: async () => {
           await Promise.resolve();
           await chain;
         },
         destroy() {
           off();
+          if (alive && !readOnly) write(); // the last change is not lost to a pending microtask
           alive = false;
           mounted.destroy();
         },
@@ -389,7 +457,7 @@ const SECRET_KEY = /(secret|token|passw|pwd|api[-_]?key|private|signing|credenti
 /** Keys of backend options that are plainly not secret (lower-cased); every other string under `backend.options` is replaced. */
 const SAFE_KEYS = new Set(['name', 'storagekey', 'baseurl', 'bucket', 'region', 'table', 'prefix', 'path', 'mode', 'namespace', 'database', 'collection', 'schema', 'kind', 'type', 'format', 'id']);
 /** A value that is a credential whatever its key. */
-const SECRET_VALUE = [/^[a-z][\w+.-]*:\/\/[^/@\s:]+:[^/@\s]*@/i, /^(bearer|basic)\s/i, /^eyJ[\w-]+\.[\w-]+\./];
+const SECRET_VALUE = [/^[a-z][\w+.-]*:\/\/[^/@\s:]+:[^/@\s]*@/i, /^(bearer|basic)\s/i, /^eyJ[\w-]+\.[\w-]+\./, /[?&][^=&]*(token|secret|sig|signature|key|password|passwd|auth)[^=&]*=/i];
 
 class Env {
   private readonly names = new Map<string, string>();

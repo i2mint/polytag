@@ -32,7 +32,7 @@ const EXPECTED: Record<string, string[]> = {
     'isPlainObject', 'isTable', 'json', 'jsonc', 'locate', 'slashComments', 'stripValues', 'toml',
     'tomlComments', 'tryDecode', 'tsv', 'yaml', 'yamlComments',
   ],
-  './backends': ['createBackend', 'createBackendCatalog', 'defaultBackends', 'listBackends'],
+  './backends': ['BackendConflictError', 'createBackend', 'createBackendCatalog', 'defaultBackends', 'listBackends'],
   './views': [
     'DEFAULT_INTERACTION', 'DEFAULT_VIEWS', 'FamilyRefSchema', 'FieldsConfigSchema', 'GAP_MESSAGES',
     'InspectorConfigSchema', 'InteractionConfigSchema', 'LAYOUT_COMMANDS', 'LayoutConfigSchema', 'MAX_SAVED_VIEW_DEPTH', 'NavigatorConfigSchema',

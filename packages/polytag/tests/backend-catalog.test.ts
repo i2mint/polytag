@@ -106,3 +106,74 @@ describe('the default backends: a document store each', () => {
     expect(await (await createBackend(catalog, 'mine', {}, {})).load()).toEqual({ mine: true });
   });
 });
+
+// ---- findings of the independent review
+
+describe('the backends, review fixes', () => {
+  const hdr = (etag?: string) => ({ get: (n: string) => (n.toLowerCase() === 'etag' ? (etag ?? null) : null) });
+  const reply2 = (status: number, body = '', etag?: string) => ({ status, ok: status >= 200 && status < 300, text: async () => body, headers: hdr(etag) });
+
+  it('a url with credentials or a secret-looking query key is refused (credentials go in headers); plain http with headers is refused unless it is the local machine', async () => {
+    const f = { fetch: (async () => reply(200)) as never };
+    await expect(createBackend(defaultBackends(), 'http', { url: 'https://user:PW@h/x' }, f)).rejects.toThrow(/headers/);
+    await expect(createBackend(defaultBackends(), 'http', { url: 'https://h/x?token=SECRET' }, f)).rejects.toThrow(/headers/);
+    await expect(createBackend(defaultBackends(), 'http', { url: 'http://example.org/x', headers: { Authorization: 'x' } }, f)).rejects.toThrow(/https/);
+    await expect(createBackend(defaultBackends(), 'http', { url: 'http://localhost:8080/x', headers: { Authorization: 'x' } }, f)).resolves.toBeDefined();
+    await expect(createBackend(defaultBackends(), 'http', { url: 'http://example.org/x', headers: { Authorization: 'x' }, allowInsecure: true }, f)).resolves.toBeDefined();
+  });
+
+  it('what an underlying fetch error says is scrubbed of the url, the query and every header value', async () => {
+    const fetch = (async (u: string, init: { headers?: Record<string, string> }) => {
+      throw new Error(`GET ${u} failed with ${init.headers?.Authorization}`);
+    }) as never;
+    const store = await createBackend(defaultBackends(), 'http', { url: 'https://h/x?page=1', headers: { Authorization: 'Bearer SECRET' } }, { fetch });
+    const message = String(((await store.load().catch((e) => e)) as Error).message);
+    expect(message).not.toContain('SECRET');
+    expect(message).not.toContain('page=1');
+    expect(message).toMatch(/failed/);
+  });
+
+  it('the timeout covers reading the body; sizes are bytes, not characters; a save over the cap is refused', async () => {
+    const hang = (async () => ({ status: 200, ok: true, text: () => new Promise<string>(() => {}) })) as never;
+    const slow = await createBackend(defaultBackends(), 'http', { url: 'https://h/x', timeoutMs: 20 }, { fetch: hang });
+    await expect(Promise.race([slow.load().catch((e: Error) => e.message), new Promise((r) => setTimeout(() => r('hung'), 400))])).resolves.toMatch(/timed out|timeout/i);
+    const wide = '{"a":"ééééééééééééééééééé"}'; // 27 characters, more than 30 bytes
+    const small = await createBackend(defaultBackends(), 'http', { url: 'https://h/x', maxBytes: 30 }, { fetch: (async () => reply(200, wide)) as never });
+    await expect(small.load()).rejects.toThrow(/larger than/);
+    await expect(small.save({ big: 'x'.repeat(100) })).rejects.toThrow(/larger than/);
+  });
+
+  it('http keeps the ETag it read and sends it back as If-Match; a 412 is a conflict', async () => {
+    let etag = '"v1"';
+    const seen: (string | undefined)[] = [];
+    const fetch = (async (_u: string, init: { method: string; headers?: Record<string, string> }) => {
+      if (init.method === 'GET') return reply2(200, '{"n":1}', etag);
+      seen.push(init.headers?.['If-Match']);
+      return init.headers?.['If-Match'] === etag ? reply2(204, '', '"v2"') : reply2(412);
+    }) as never;
+    const store = await createBackend(defaultBackends(), 'http', { url: 'https://h/x' }, { fetch });
+    await store.load();
+    await store.save({ n: 2 });
+    expect(seen).toEqual(['"v1"']);
+    etag = '"other"';
+    await expect(store.save({ n: 3 })).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  it('localStorage notices that the document changed elsewhere, and refuses to overwrite it', async () => {
+    const storage = fakeStorage();
+    const a = await createBackend(defaultBackends(), 'localStorage', { storageKey: 'k' }, { storage });
+    const b = await createBackend(defaultBackends(), 'localStorage', { storageKey: 'k' }, { storage });
+    await a.load();
+    await b.load();
+    await a.save({ n: 1 });
+    await expect(b.save({ n: 2 })).rejects.toMatchObject({ code: 'conflict' });
+    await b.load();
+    await b.save({ n: 3 });
+    expect(JSON.parse(storage.map.get('k')!)).toEqual({ n: 3 });
+  });
+
+  it('a descriptor can be marked sensitive on its url field', () => {
+    const http = listBackends(defaultBackends(), { fetch: (async () => reply(200)) as never }).find((d) => d.name === 'http')!;
+    expect(http.fields.find((f) => f.name === 'url')).toMatchObject({ secret: true });
+  });
+});

@@ -84,3 +84,122 @@ describe('app.open(el): the view over the data of its backend', () => {
     expect(storage.map.has('z')).toBe(false);
   });
 });
+
+// ---- findings of the independent review
+
+describe('app.open, review fixes', () => {
+  const ls = (key: string) => ({ name: 'localStorage', options: { storageKey: key } });
+
+  it('a stored document that cannot be read is never overwritten: the view opens read-only', async () => {
+    const theirs = '{"version":2,"items":["precious"]}';
+    const storage = fakeStorage({ k: theirs });
+    const errors: Error[] = [];
+    const o = await (await polytag({ data: { text: CSV }, backend: ls('k') })).open(el(), { env: { storage }, onError: (e) => errors.push(e) });
+    expect(o.readOnly).toBe(true);
+    o.model.dispatch('select', { ids: ['notes'] });
+    o.model.dispatch('toggle-tag', { group: 'italian' });
+    await o.flush();
+    expect(storage.map.get('k')).toBe(theirs);
+    expect(errors.length).toBeGreaterThan(0);
+    const replaced = await (await polytag({ data: { text: CSV }, backend: ls('k') })).open(el(), { env: { storage }, onInvalidStored: 'replace' });
+    replaced.model.dispatch('select', { ids: ['notes'] });
+    replaced.model.dispatch('toggle-tag', { group: 'italian' });
+    await replaced.flush();
+    expect(storage.map.get('k')).not.toBe(theirs);
+  });
+
+  it('only a change of the data is saved: looking does not write, so another tab\'s change is not erased', async () => {
+    const storage = fakeStorage();
+    const make = async () => (await polytag({ data: { text: CSV }, backend: ls('k') })).open(el(), { env: { storage }, onError: () => {} });
+    const a = await make();
+    const b = await make();
+    a.model.dispatch('select', { ids: ['notes'] });
+    a.model.dispatch('toggle-tag', { group: 'italian' });
+    await a.flush();
+    const writes: string[] = [];
+    const setItem = storage.setItem;
+    storage.setItem = (k: string, v: string) => (writes.push(v), setItem(k, v));
+    b.model.dispatch('select', { ids: ['carbonara'] });
+    await b.flush();
+    expect(writes).toEqual([]);
+    expect(JSON.parse(storage.map.get('k')!).spaces.groups.edges.some((e: { parent: string; child: string }) => e.parent === 'italian' && e.child === 'notes')).toBe(true);
+  });
+
+  it('a conflicting write is reported and the other writer\'s document is kept', async () => {
+    const storage = fakeStorage();
+    const errors: Error[] = [];
+    const make = async () => (await polytag({ data: { text: CSV }, backend: ls('k') })).open(el(), { env: { storage }, onError: (e) => errors.push(e) });
+    const a = await make();
+    const b = await make();
+    a.model.dispatch('select', { ids: ['notes'] });
+    a.model.dispatch('toggle-tag', { group: 'italian' });
+    await a.flush();
+    b.model.dispatch('select', { ids: ['carbonara'] });
+    b.model.dispatch('toggle-tag', { group: 'vegetarian' });
+    await b.flush();
+    expect(errors.some((e) => /changed elsewhere|conflict/i.test(e.message))).toBe(true);
+    expect(storage.map.get('k')).toContain('notes');
+  });
+
+  it('destroy saves the last change; an onError that throws does not stop later saves; a second open of the same document works after a failed one', async () => {
+    const storage = fakeStorage();
+    const app = await polytag({ data: { text: CSV }, backend: ls('k') });
+    const o = await app.open(el(), { env: { storage } });
+    o.model.dispatch('select', { ids: ['notes'] });
+    o.model.dispatch('toggle-tag', { group: 'italian' });
+    o.destroy();
+    await o.flush();
+    expect(storage.map.get('k')).toContain('italian');
+    let fail = true;
+    const flaky = { ...fakeStorage(), setItem(k: string, v: string) { if (fail) throw new Error('QuotaExceededError'); (this as unknown as { map: Map<string, string> }).map.set(k, v); } };
+    const o2 = await app.open(el(), { env: { storage: flaky as never }, onError: () => { throw new Error('boom'); } });
+    o2.model.dispatch('select', { ids: ['notes'] });
+    o2.model.dispatch('toggle-tag', { group: 'italian' });
+    await o2.flush().catch(() => {});
+    fail = false;
+    o2.model.dispatch('select', { ids: ['carbonara'] });
+    o2.model.dispatch('toggle-tag', { group: 'quick' });
+    await o2.flush().catch(() => {});
+    expect((flaky as unknown as { map: Map<string, string> }).map.get('k') ?? '').toContain('quick');
+  });
+
+  it('a hostile or mismatched stored document does not make open reject: it is reported and the view opens read-only', async () => {
+    for (const doc of [
+      JSON.stringify({ records: [{ id: 'a' }], spaces: { tags: { nodes: [{ id: 'a' }], edges: [] } } }),
+      JSON.stringify({ records: [{ id: 'a' }], spaces: { groups: { nodes: [null, 5], edges: [] } } }),
+      JSON.stringify({ records: [], spaces: { groups: { nodes: [{ id: 's', family: { maxPerItem: 0 } }], edges: [] } } }),
+      '{broken',
+    ]) {
+      const errors: Error[] = [];
+      const storage = fakeStorage({ k: doc });
+      const o = await (await polytag({ data: { text: CSV }, backend: ls('k') })).open(el(), { env: { storage }, onError: (e) => errors.push(e) });
+      expect(errors.length).toBeGreaterThan(0);
+      expect(o.readOnly).toBe(true);
+      o.destroy();
+    }
+  });
+
+  it('a collection over maxRecords is not drawn', async () => {
+    const records = Array.from({ length: 50 }, (_, i) => ({ id: `r${i}` }));
+    const storage = fakeStorage({ k: JSON.stringify({ records, spaces: { groups: { nodes: records, edges: [] } } }) });
+    const errors: Error[] = [];
+    const o = await (await polytag({ data: { text: CSV }, backend: ls('k') })).open(el(), { env: { storage }, maxRecords: 10, onError: (e) => errors.push(e) });
+    expect(errors[0]!.message).toMatch(/more than 10/);
+    expect(o.readOnly).toBe(true);
+  });
+
+  it('blocked storage does not stop a backend that does not use it', async () => {
+    const app = await polytag({ data: { text: CSV }, backend: { name: 'inMemory' } });
+    const g = globalThis as { localStorage?: unknown };
+    const saved = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('SecurityError'); } });
+    try {
+      const o = await app.open(el());
+      expect(o.readOnly).toBe(false);
+      o.destroy();
+    } finally {
+      if (saved) Object.defineProperty(globalThis, 'localStorage', saved);
+      else delete g.localStorage;
+    }
+  });
+});
