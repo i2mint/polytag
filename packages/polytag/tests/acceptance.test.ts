@@ -154,7 +154,33 @@ describe('citeget (#8): one pool, many topics and source documents', () => {
     await expect(app2.tagged({ embedded: { tags: 'tags' } })).rejects.toThrow(/related/);
   });
 
-  it.todo('tag across runs, merge duplicates\' memberships by ContentRef.hash, smart groups ("missed", "this year"): needs the commands and the sidecar grammar (codec phase 2)');
+  it('tag across runs, and smart groups ("missed", "this year") that follow the records, through zodal-groups', async () => {
+    const read = await readText(CITEGET_POOL, {
+      filename: 'pool.json',
+      format: 'json',
+      grammar: 'tags-array',
+      params: { tagsKey: 'topics', spaces: { sources: 'sources' } },
+    });
+    const app = await polytag({
+      data: { seed: toCollectionSeed(read, { primary: 'topics' }) },
+      spaces: { topics: { profile: 'polyhierarchy' }, sources: { profile: 'filesystem' } },
+    });
+    const tc = await app.tagged();
+    await tc.load();
+    // one tag on references that came from different reports
+    expect((await tc.tag(['smith2019', 'lee2021'], 'to-read', { space: 'topics' })).ok).toBe(true);
+    expect(await tc.extent('to-read', { space: 'topics' })).toEqual(expect.arrayContaining(['smith2019', 'lee2021']));
+    // a smart group is a rule on the records, not a list: it answers for what matches now
+    expect((await tc.setRule('missed', { field: 'status', operator: 'eq', value: 'missed' }, { space: 'topics', label: 'Missed' })).ok).toBe(true);
+    expect(await tc.extent('missed', { space: 'topics' })).toEqual(['lee2021']);
+    expect((await tc.setRule('this-year', { field: 'year', operator: 'gte', value: 2021 }, { space: 'topics' })).ok).toBe(true);
+    expect(await tc.extent('this-year', { space: 'topics' })).toEqual(['lee2021']);
+    // the record changes (the download is retried and succeeds): the group follows
+    await tc.provider.update('lee2021', { status: 'ok' });
+    expect(await tc.extent('missed', { space: 'topics' })).toEqual([]);
+  });
+
+  it.todo("merge duplicates' memberships by ContentRef.hash: needs an item-level merge upstream (i2mint/zodal-groups#73); the sidecar grammar and an fs backend (codec phase 2, backend catalog #2) for the files themselves");
 });
 
 describe('app.tagged(): what an embedded space keeps besides memberships', () => {
