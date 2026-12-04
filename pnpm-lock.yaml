@@ -38,7 +38,7 @@ importers:
     dependencies:
       holdall:
         specifier: ^0.1.0
-        version: 0.1.0
+        version: 0.1.0(@zodal/store@0.2.6(zod@4.6.5))
       jsonc-parser:
         specifier: ^3.3.1
         version: 3.3.1
@@ -61,9 +61,15 @@ importers:
       '@zodal/core':
         specifier: ^0.2.0
         version: 0.2.0(zod@4.6.5)
+      '@zodal/groups-collection':
+        specifier: ^0.1.0
+        version: 0.1.0(@zodal/core@0.2.0(zod@4.6.5))(@zodal/groups-core@0.2.0(zod@4.6.5))(@zodal/store@0.2.6(zod@4.6.5))(zod@4.6.5)
       '@zodal/groups-core':
         specifier: ^0.2.0
         version: 0.2.0(zod@4.6.5)
+      '@zodal/store':
+        specifier: ^0.2.0
+        version: 0.2.6(zod@4.6.5)
       jsdom:
         specifier: 29.1.1
         version: 29.1.1
@@ -681,6 +687,19 @@ packages:
     peerDependencies:
       zod: ^3.24.0 || ^4.0.0
 
+  '@zodal/core@0.2.6':
+    resolution: {integrity: sha512-Uarr4vngJZHCEM0WN/5XQMQfVMRvYRKj30WDeUCAQ9MRJfN8CEIbsuXRUqgYA/S23YEHsPLbGhPo4ilgUcDePA==}
+    peerDependencies:
+      zod: ^4.0.0
+
+  '@zodal/groups-collection@0.1.0':
+    resolution: {integrity: sha512-OWe7+pzK5jxkD+2W2R9z9qpM3kDexiJjgyXEoVoTtzzTE/WCmIL1DJinULA+eE8vs1TvuY8JJI0ravB4NwXcLw==}
+    peerDependencies:
+      '@zodal/core': ^0.2.0
+      '@zodal/groups-core': ^0.2.0
+      '@zodal/store': ^0.2.0
+      zod: '>=4.1.13'
+
   '@zodal/groups-core@0.2.0':
     resolution: {integrity: sha512-an/lY3Ds82AqvLuCTToQEekC1UJilznZJU5/FHfm3jaOoEBFRWF5Oyss75PCGZxqMMX88JGxHtAHgfngAlsVAQ==}
     peerDependencies:
@@ -688,6 +707,12 @@ packages:
     peerDependenciesMeta:
       zod:
         optional: true
+
+  '@zodal/store@0.2.6':
+    resolution: {integrity: sha512-N8LlUm73jybkFVbjm3XathBB32E1p5G/yliPEA7gDNxEaNO+JDsOYy0/62jyklmxGIJwtWzAXK/1vUzts2m1Wg==}
+    engines: {node: '>=18'}
+    peerDependencies:
+      zod: ^4.0.0
 
   acorn@8.19.0:
     resolution: {integrity: sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==}
@@ -1575,8 +1600,24 @@ snapshots:
     dependencies:
       zod: 4.6.5
 
+  '@zodal/core@0.2.6(zod@4.6.5)':
+    dependencies:
+      zod: 4.6.5
+
+  '@zodal/groups-collection@0.1.0(@zodal/core@0.2.0(zod@4.6.5))(@zodal/groups-core@0.2.0(zod@4.6.5))(@zodal/store@0.2.6(zod@4.6.5))(zod@4.6.5)':
+    dependencies:
+      '@zodal/core': 0.2.0(zod@4.6.5)
+      '@zodal/groups-core': 0.2.0(zod@4.6.5)
+      '@zodal/store': 0.2.6(zod@4.6.5)
+      zod: 4.6.5
+
   '@zodal/groups-core@0.2.0(zod@4.6.5)':
     optionalDependencies:
+      zod: 4.6.5
+
+  '@zodal/store@0.2.6(zod@4.6.5)':
+    dependencies:
+      '@zodal/core': 0.2.6(zod@4.6.5)
       zod: 4.6.5
 
   acorn@8.19.0: {}
@@ -1723,11 +1764,13 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
-  holdall@0.1.0:
+  holdall@0.1.0(@zodal/store@0.2.6(zod@4.6.5)):
     dependencies:
       browser-fs-access: 0.38.0
       canonicalize: 5.1.0
       fflate: 0.8.3
+    optionalDependencies:
+      '@zodal/store': 0.2.6(zod@4.6.5)
 
   html-encoding-sniffer@6.0.0:
     dependencies:
