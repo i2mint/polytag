@@ -75,6 +75,7 @@ The profile is the rule set over the one model. Pick the most restrictive that f
 | `flatTags` | flat tags: many per item, no tags on tags | any | any | 0 | no | yes | no |
 | `nestedTags` | nested tags (`a/b`): many per item, the tag tree is a tree | any | 1 | any | yes | yes | no |
 | `labels` | Gmail labels: many per item, the label tree is a tree | any | 1 | any | yes | yes | no |
+| `keyedTags` | tags with a key (`key:value`): each key is a family with its own per-item limit | any | 1 | 1 | yes | yes | no |
 | `polyhierarchy` | the general case: items and groups in several groups | any | any | any | yes | yes | no |
 | `thesaurus` | typed edges (`is_a`, `part_of`, `related`) with closure per kind | any | any | any | yes | yes | no |
 | `folksonomy` | flat tags whose memberships are per user | any | any | 0 | no | yes | no |

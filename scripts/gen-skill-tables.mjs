@@ -41,6 +41,7 @@ const PROFILE_USES = {
   taxonomy: null, // deprecated in groups-core: it cannot hold a space with an edge
   thesaurus: 'typed edges (`is_a`, `part_of`, `related`) with closure per kind',
   folksonomy: 'flat tags whose memberships are per user',
+  keyedTags: 'tags with a key (`key:value`): each key is a family with its own per-item limit',
 };
 
 const cell = (v) => String(v).replace(/\|/g, '\\|').replace(/\n/g, ' ');
@@ -84,7 +85,7 @@ export async function renderTables() {
 
   const n = (v) => (v === null || v === Infinity || v === undefined ? 'any' : v);
   const yn = (v) => (v ? 'yes' : 'no');
-  // Deprecated profiles are left out: groups-core's own list when it has one (0.1.0 does not), and
+  // Deprecated profiles are left out: groups-core's own list, and
   // a `null` use below otherwise.
   const deprecated = groups.DEPRECATED_PROFILES ?? {};
   const profileRows = Object.values(groups.PROFILES)

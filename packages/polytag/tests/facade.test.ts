@@ -214,6 +214,29 @@ describe('profiles: the names are the zodal-groups ones, and the suggestion is t
     expect(suggestProfile(sp([['g', 'h'], ['h', 'x'], ['g', 'y'], ['k', 'x']]))).toBe('nestedTags');
   });
 
+  it('is zodal-groups\' inferProfile: memberships asserted by a user are a folksonomy, not flat tags', () => {
+    const asserted = {
+      nodes: [{ id: 'tag' }, { id: 'x' }],
+      edges: [{ id: 'e0', parent: 'tag', child: 'x', kind: 'contains', meta: { assertedBy: 'ann' } }],
+    };
+    expect(suggestProfile(asserted)).toBe('folksonomy');
+    expect(suggestProfile({ nodes: [], edges: [] })).toBe('flatTags');
+  });
+
+  it('data the group space refuses (a duplicate tag, a duplicate edge) still opens, as a polyhierarchy', async () => {
+    const dup = {
+      nodes: [{ id: 'g' }, { id: 'h' }, { id: 'x' }],
+      edges: [
+        { id: 'e0', parent: 'g', child: 'h', kind: 'contains' },
+        { id: 'e1', parent: 'h', child: 'x', kind: 'contains' },
+        { id: 'e1', parent: 'h', child: 'x', kind: 'contains' },
+      ],
+    };
+    expect(suggestProfile(dup)).toBe('polyhierarchy');
+    const app = await polytag({ data: { text: 'id,tags\nx,"a;a"\n' } });
+    expect(Object.keys(app.spaces).length).toBeGreaterThan(0);
+  });
+
   it('an unknown profile name is refused, listing the known ones', async () => {
     await expect(polytag({ data: { text: CSV }, spaces: { groups: { profile: 'flattags' as never } } })).rejects.toThrow(/flatTags/);
   });
