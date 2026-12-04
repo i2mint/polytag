@@ -1,3 +1,9 @@
 # polytag playground
 
-Private workspace app (not published). `pnpm --filter polytag-playground dev` serves it; `pnpm build` at the repo root builds it to `dist/`. The playground itself is [i2mint/polytag#5](https://github.com/i2mint/polytag/issues/5).
+Private workspace app (not published as a package). `pnpm --filter polytag-playground dev` serves it; `pnpm build` at the repo root builds it to `apps/playground/dist/`, a static site that works from any path. The playground is [i2mint/polytag#5](https://github.com/i2mint/polytag/issues/5).
+
+The flow, top to bottom: paste text or upload a file (or pick a sample), see the detected format and grammar with their evidence and the numbers of the reading, change either; pick a backend from the browser catalog (an in-memory choice says the data is lost when the tab closes); pick a view from the computed menu (the ones the data cannot support say why); try the live view; export in any format and grammar with what it loses shown before anything is copied or downloaded; copy the code that reproduces the configuration.
+
+Everything in it is polytag's own (`readText`, `polytag()`, the backend catalog, `availableViews`, `exportChoices`, `writeText`, `app.toCode()`); `src/playground.ts` is only composition and DOM, and `tests/playground.test.ts` runs the whole app in jsdom. Sample data is in `src/samples.ts` (fixtures); user data stays in the browser.
+
+Not yet (tracked on #5): the import plan shown before writing into a non-empty backend, the share link, folder and zip upload, and the event log beside the backend's contents.
