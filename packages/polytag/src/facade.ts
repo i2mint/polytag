@@ -15,8 +15,8 @@
  * Nothing here re-implements an upstream piece: the read is `readText`, the records and spaces
  * are `toCollectionSeed`, the menu is `availableViews(defaultViewMenu(), caps)`, the features
  * are `featuresOf`, the profile names and constraints are `@zodal/groups-core`'s. The facade
- * adds the composition, a profile *suggestion* (`suggestProfile`; zodal-groups' own
- * `inferProfile`, i2mint/zodal-groups#4, will supersede it), shape validation of the backend
+ * adds the composition, a profile *suggestion* (`suggestProfile`, which is zodal-groups'
+ * `inferProfile`), shape validation of the backend
  * descriptor (the backend catalog, polytag#2, is not built yet: a backend is a descriptor
  * passed through, not resolved), and the code exporter.
  *
@@ -30,7 +30,7 @@
  * booleans are kept.
  */
 
-import { PROFILES, resolveProfile } from '@zodal/groups-core';
+import { PROFILES, createGroupSpace, inferProfile, resolveProfile, type Edge, type Node } from '@zodal/groups-core';
 import { createBackend, defaultBackends, type BackendDescriptor, type BackendEnv } from './backends/index.js';
 import type { Registry } from './internal/registry.js';
 import { capabilitiesOf } from './capabilities.js';
@@ -148,12 +148,23 @@ export interface PolytagApp {
   toCode(): string;
 }
 
-/** The tightest profile a space's shape fits: no nested groups is flat tags; a tree is a filesystem (items in one group) or nested tags; shared groups, or a cycle (which no profile allows), are a polyhierarchy. */
+/**
+ * The tightest profile a space's shape fits: `@zodal/groups-core`'s `inferProfile` over the
+ * snapshot (it picks `folksonomy`, `thesaurus` and the rest too; data `createGroupSpace`
+ * refuses, such as a cycle, is `polyhierarchy`). Kept as polytag's name for the suggestion.
+ */
 export function suggestProfile(space: SpaceSnapshot): SpaceProfile {
-  const f = featuresOf(space);
-  if (f.groupEdges.length === 0) return 'flatTags';
-  if (f.cycles.length > 0 || f.multiParentGroups.length > 0) return 'polyhierarchy';
-  return f.multiParentItems.length > 0 ? 'nestedTags' : 'filesystem';
+  // Nothing filed yet: flat tags (there is nothing to infer from).
+  if (space.edges.length === 0) return 'flatTags';
+  try {
+    // The ids are plain strings in a snapshot; zodal-groups brands them (compile-time only).
+    const groupSpace = createGroupSpace({ nodes: space.nodes as unknown as Node[], edges: space.edges as unknown as Edge[] });
+    return inferProfile(groupSpace).profile.name as SpaceProfile;
+  } catch {
+    // `createGroupSpace` refuses what no profile allows (a cycle, a duplicate edge, a family over its limit):
+    // the data is still readable, and `polyhierarchy` is the loosest shape.
+    return 'polyhierarchy';
+  }
 }
 
 const PROFILE_NAMES = Object.keys(PROFILES) as SpaceProfile[];

@@ -62,8 +62,8 @@ importers:
         specifier: ^0.2.0
         version: 0.2.0(zod@4.6.5)
       '@zodal/groups-core':
-        specifier: ^0.1.0
-        version: 0.1.0(zod@4.6.5)
+        specifier: ^0.2.0
+        version: 0.2.0(zod@4.6.5)
       jsdom:
         specifier: 29.1.1
         version: 29.1.1
@@ -681,8 +681,8 @@ packages:
     peerDependencies:
       zod: ^3.24.0 || ^4.0.0
 
-  '@zodal/groups-core@0.1.0':
-    resolution: {integrity: sha512-8CZjMxwEUUSQVdUIJLBsqHbfXBG+gtKy/xJPStzWVGlb/PAWWZLrTTP00oosaIYpvbNTkfSDAePG+FwXKu/DbQ==}
+  '@zodal/groups-core@0.2.0':
+    resolution: {integrity: sha512-an/lY3Ds82AqvLuCTToQEekC1UJilznZJU5/FHfm3jaOoEBFRWF5Oyss75PCGZxqMMX88JGxHtAHgfngAlsVAQ==}
     peerDependencies:
       zod: '>=4.1.13'
     peerDependenciesMeta:
@@ -1575,7 +1575,7 @@ snapshots:
     dependencies:
       zod: 4.6.5
 
-  '@zodal/groups-core@0.1.0(zod@4.6.5)':
+  '@zodal/groups-core@0.2.0(zod@4.6.5)':
     optionalDependencies:
       zod: 4.6.5
 
