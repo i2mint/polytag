@@ -63,7 +63,8 @@ describe('annals (#7): plain files, no index, two spaces over the same documents
     });
     const tc = await app.tagged({ embedded: { tags: 'tags' } });
     await tc.load();
-    const tagsOf = (id: string) => tc.space('tags').edges.size && [...tc.space('tags').edges.values()].filter((e) => e.child === id).map((e) => e.parent).sort();
+    const tagsOf = (id: string) => [...tc.space('tags').edges.values()].filter((e) => e.child === id).map((e) => String(e.parent)).sort();
+    const field = async (id: string) => ((await tc.provider.getOne(id)) as { tags: string[] }).tags.slice().sort();
     const members = (g: string) => [...tc.space('groups').edges.values()].filter((e) => e.parent === g).sort((a, b) => (a.order! < b.order! ? -1 : 1)).map((e) => String(e.child));
 
     // tag after publish, then undo it
@@ -76,10 +77,14 @@ describe('annals (#7): plain files, no index, two spaces over the same documents
     expect((await tc.untag(['d1'], 'rust', { space: 'tags' })).ok).toBe(true);
     expect(tagsOf('d1')).toEqual(['review']);
     // rename and merge a tag
-    expect((await tc.renameGroup('review', 'reviewed', { space: 'tags' })).ok).toBe(true);
+    const rn = await tc.renameGroup('review', 'reviewed', { space: 'tags' });
+    expect(rn.failed).toEqual([]);
+    expect(rn.ok).toBe(true);
     expect(tagsOf('d2')).toEqual(['reviewed']);
+    expect(await field('d2')).toEqual(['reviewed']); // the records carry it, not just the space
     expect((await tc.mergeGroups('reviewed', 'done', { space: 'tags' })).ok).toBe(true);
     expect(tagsOf('d1')).toEqual(['done']);
+    expect(await field('d1')).toEqual(['done']);
     // a document in several groups, and its order within a group
     expect((await tc.tag(['d3'], 'morning', { space: 'groups' })).ok).toBe(true);
     expect(members('morning')).toEqual(expect.arrayContaining(['d1', 'd2', 'd3']));
@@ -93,6 +98,8 @@ describe('annals (#7): plain files, no index, two spaces over the same documents
     expect(binned.ok).toBe(true);
     await tc.revert(binned.inverse);
     expect((await tc.provider.getOne('d1')).id).toBe('d1');
+    expect(tagsOf('d1')).toEqual(['done']); // undo brings its memberships back
+    expect(members('morning')).toContain('d1');
     // the commands are the same operations, in acture's shape
     expect(tc.commands.map((c) => c.id)).toEqual(expect.arrayContaining(['groups.tag', 'groups.untag', 'groups.renameGroup', 'groups.mergeGroups']));
   });
@@ -137,5 +144,41 @@ describe('citeget (#8): one pool, many topics and source documents', () => {
     expect(app.spaces.groups!.profile).toBe('filesystem');
   });
 
+  it('an embedded space refuses what a record field cannot hold (another edge kind; an ordered space)', async () => {
+    const read = await readText(ANNALS_META, { filename: 'meta.json', format: 'json', grammar: 'tags-array' });
+    const seed = toCollectionSeed(read, { primary: 'tags' });
+    const app = await polytag({ data: { seed }, spaces: { tags: { profile: 'flatTags', ordered: true } } });
+    await expect(app.tagged({ embedded: { tags: 'tags' } })).rejects.toThrow(/ordered/);
+    const related = { ...seed, spaces: { tags: { ...seed.spaces.tags!, edges: [...seed.spaces.tags!.edges, { id: 'r', parent: 'review', child: 'd3', kind: 'related' }] } } };
+    const app2 = await polytag({ data: { seed: related } });
+    await expect(app2.tagged({ embedded: { tags: 'tags' } })).rejects.toThrow(/related/);
+  });
+
   it.todo('tag across runs, merge duplicates\' memberships by ContentRef.hash, smart groups ("missed", "this year"): needs the commands and the sidecar grammar (codec phase 2)');
+});
+
+describe('app.tagged(): what an embedded space keeps besides memberships', () => {
+  it('group labels, family rules and group-to-group edges survive as its vocabulary', async () => {
+    const seed = {
+      records: [{ id: 'a' }, { id: 'b' }],
+      spaces: {
+        tags: {
+          nodes: [{ id: 'a' }, { id: 'b' }, { id: 'lang', family: { maxPerItem: 1 } }, { id: 'rust', label: 'Rust' }, { id: 'go' }],
+          edges: [
+            { id: 'e1', parent: 'lang', child: 'rust', kind: 'contains' },
+            { id: 'e2', parent: 'lang', child: 'go', kind: 'contains' },
+            { id: 'e3', parent: 'rust', child: 'a', kind: 'contains' },
+          ],
+        },
+      },
+    };
+    const app = await polytag({ data: { seed }, spaces: { tags: { profile: 'nestedTags' } } });
+    const tc = await app.tagged({ embedded: { tags: 'tags' } });
+    await tc.load();
+    const space = tc.space('tags');
+    expect(space.nodes.get('rust' as never)?.label).toBe('Rust');
+    expect([...space.edges.values()].some((e) => e.parent === ('lang' as never) && e.child === ('rust' as never))).toBe(true);
+    // the family limit holds: one language per item, so `a` (in rust) cannot also take go
+    expect((await tc.tag(['a'], 'go', { space: 'tags' })).ok).toBe(false);
+  });
 });
