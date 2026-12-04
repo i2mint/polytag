@@ -1,0 +1,25 @@
+:root { --bg: #fbfaf7; --fg: #1d2420; --muted: #5d6a63; --line: #d7dcd6; --accent: #2f5d50; --warn: #8a5a00; --bad: #a3261f; --tap: 44px; --input-font: 16px; font-family: system-ui, sans-serif; color-scheme: light dark; }
+@media (prefers-color-scheme: dark) { :root { --bg: #151a17; --fg: #e6ebe7; --muted: #9aa8a0; --line: #2d3732; --accent: #7fc4ad; --warn: #e0b45c; --bad: #ff8c84; } }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); }
+main { max-width: 56rem; margin: 0 auto; padding: 1rem; }
+section { border-top: 1px solid var(--line); padding: 0.5rem 0 1rem; }
+h1 { font-size: 1.4rem; margin: 0 0 0.25rem; } h2 { font-size: 1.05rem; margin: 0.75rem 0 0.5rem; }
+.row { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.field { display: grid; gap: 0.25rem; margin: 0.4rem 0; font-size: 0.9rem; color: var(--muted); }
+select, input, textarea, button { font: inherit; font-size: var(--input-font); color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 0.4rem; padding: 0.4rem 0.6rem; min-height: var(--tap); box-sizing: border-box; }
+textarea { width: 100%; font-family: ui-monospace, monospace; }
+button { cursor: pointer; touch-action: manipulation; transition: transform 80ms; }
+button:active, button[aria-busy='true'] { transform: scale(0.97); opacity: 0.7; }
+button[aria-pressed='true'] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+button[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
+@media (hover: hover) and (pointer: fine) { button:hover:not([aria-disabled='true']) { border-color: var(--accent); } }
+.menu { list-style: none; padding: 0; display: grid; gap: 0.4rem; } .why, .note { color: var(--warn); font-size: 0.9rem; } .ok { color: var(--accent); }
+.diagnostics [data-severity='error'], .loss [data-severity='drop'] { color: var(--bad); } .diagnostics [data-severity='warning'], .loss [data-severity='degrade'] { color: var(--warn); }
+.status[aria-busy='true']::after { content: ' …'; }
+.out { overflow: auto; max-height: 18rem; padding: 0.6rem; border: 1px solid var(--line); border-radius: 0.4rem; font-size: 0.85rem; }
+.live { min-height: 8rem; border: 1px dashed var(--line); border-radius: 0.4rem; padding: 0.5rem; overflow: auto; }
+@media (prefers-reduced-motion: reduce) { button { transition: none; } }
+select, input, textarea { max-width: 100%; min-width: 0; }
+.field, .row > * { min-width: 0; }
+.live { overflow-x: auto; }

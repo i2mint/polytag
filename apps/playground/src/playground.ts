@@ -1,0 +1,294 @@
+/**
+ * The playground (i2mint/polytag#5): paste or upload data, see how polytag read it, pick a backend
+ * and a view, do CRUD in the live view, export in any grammar with the loss report shown first,
+ * and copy the code that reproduces the app. Everything is polytag's own: `readText` (detection),
+ * `polytag()` (the facade), the backend catalog, the view menu, `exportChoices` / `writeText`.
+ * Nothing here parses, validates or writes a format itself.
+ *
+ * `mountPlayground(root)` is the whole app (so a test can run it in a DOM); `main.ts` calls it.
+ */
+import { createGrammarRegistry, exportChoices, polytag, readText, writeText, type PolytagApp, type ReadResult } from 'polytag';
+import { GAP_MESSAGES } from 'polytag/views';
+import { createBackend, defaultBackends, listBackends, type BackendDescriptor, type BackendEnv } from 'polytag/backends';
+import { createFormatRegistry } from 'polytag/formats';
+import { SAMPLES } from './samples.js';
+
+export interface PlaygroundOptions {
+  /** Where the browser backends keep data. Default `window.localStorage` and `fetch`. */
+  readonly env?: BackendEnv;
+  /** Milliseconds to wait after typing before reading again. Default 250. */
+  readonly debounceMs?: number;
+}
+
+interface State {
+  text: string;
+  filename: string | undefined;
+  format: string; // 'auto' or a format id
+  grammar: string; // 'auto' or a grammar id
+  backend: string;
+  backendOptions: Record<string, unknown>;
+  view: string; // 'auto' or a menu id
+  exportFormat: string;
+  exportGrammar: string; // 'best' or a grammar id
+}
+
+type Child = Node | string | null | undefined | false;
+
+/** A tiny element builder: tag, attributes (`on*` are listeners, `class`, the rest attributes), children. */
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, unknown> = {}, ...children: Child[]): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === false) continue;
+    if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v as EventListener);
+    else if (k === 'value') (el as unknown as { value: string }).value = String(v);
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const c of children) if (c) el.append(c);
+  return el;
+}
+
+/** Replace an element's children, skipping the nulls of conditional parts. */
+const fill = (el: Element, ...children: Child[]): void => el.replaceChildren(...(children.filter(Boolean) as (Node | string)[]));
+
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** Run `fn`, marking `button` pending (and ignoring repeats) until it settles: the acknowledgement is at once, on the button. */
+function pending(button: HTMLElement, fn: () => Promise<void> | void): () => void {
+  return () => {
+    if (button.getAttribute('aria-busy') === 'true') return;
+    button.setAttribute('aria-busy', 'true');
+    Promise.resolve()
+      .then(fn)
+      .finally(() => button.removeAttribute('aria-busy'));
+  };
+}
+
+export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = {}): { destroy(): void; ready(): Promise<void> } {
+  const env: BackendEnv = options.env ?? { storage: typeof localStorage === 'undefined' ? undefined : localStorage, fetch: typeof fetch === 'undefined' ? undefined : fetch.bind(globalThis) };
+  const catalog = defaultBackends();
+  const backends = (): BackendDescriptor<any>[] => listBackends(catalog, env, { runtime: 'browser' });
+  const formats = createFormatRegistry().list();
+  const grammars = createGrammarRegistry().list();
+  const debounceMs = options.debounceMs ?? 250;
+
+  const first = SAMPLES[0]!;
+  const state: State = { text: first.text, filename: first.filename, format: 'auto', grammar: 'auto', backend: 'inMemory', backendOptions: {}, view: 'auto', exportFormat: 'json', exportGrammar: 'best' };
+
+  let run = 0; // the latest refresh wins
+  let current: { destroy(): void } | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let idle: Promise<void> = Promise.resolve();
+
+  const status = h('p', { role: 'status', 'aria-live': 'polite', class: 'status' });
+  const dataBox = h('section', { 'aria-labelledby': 'h-data' });
+  const readBox = h('section', { 'aria-labelledby': 'h-read' });
+  const backendBox = h('section', { 'aria-labelledby': 'h-backend' });
+  const viewBox = h('section', { 'aria-labelledby': 'h-view' });
+  const liveBox = h('div', { class: 'live', 'aria-label': 'The live view' });
+  const exportBox = h('section', { 'aria-labelledby': 'h-export' });
+  const codeBox = h('section', { 'aria-labelledby': 'h-code' });
+  fill(root,
+    h('header', {}, h('h1', {}, 'polytag playground'), h('p', {}, 'Paste your tagged data, see how it is read, pick where it lives and how it looks, then take it away in any shape. Your data stays in this browser.')),
+    status,
+    dataBox,
+    readBox,
+    backendBox,
+    viewBox,
+    h('section', { 'aria-labelledby': 'h-live' }, h('h2', { id: 'h-live' }, '5. Try it'), liveBox),
+    exportBox,
+    codeBox,
+  );
+
+  const heading = (id: string, text: string): HTMLElement => h('h2', { id }, text);
+
+  const select = (label: string, value: string, choices: readonly (readonly [string, string])[], onChange: (v: string) => void, id: string): HTMLElement =>
+    h(
+      'label',
+      { class: 'field', for: id },
+      h('span', {}, label),
+      h('select', { id, onchange: (e: Event) => onChange((e.target as HTMLSelectElement).value) }, ...choices.map(([v, l]) => h('option', { value: v, selected: v === value }, l))),
+    );
+
+  // ---- 1. data ------------------------------------------------------------------------------
+  function drawData(): void {
+    const area = h('textarea', { id: 'data-text', rows: '10', spellcheck: 'false', 'aria-label': 'Your data', oninput: (e: Event) => { state.text = (e.target as HTMLTextAreaElement).value; state.filename = undefined; schedule(); } });
+    area.value = state.text;
+    const file = h('input', {
+      type: 'file',
+      id: 'data-file',
+      onchange: async (e: Event) => {
+        const f = (e.target as HTMLInputElement).files?.[0];
+        if (!f) return;
+        state.text = await f.text();
+        state.filename = f.name;
+        area.value = state.text;
+        schedule(0);
+      },
+    });
+    fill(dataBox, 
+      heading('h-data', '1. Your data'),
+      select('Or start from a sample', '', [['', 'Choose a sample…'], ...SAMPLES.map((s) => [s.id, s.label] as const)], (id) => {
+        const s = SAMPLES.find((x) => x.id === id);
+        if (!s) return;
+        Object.assign(state, { text: s.text, filename: s.filename, format: 'auto', grammar: 'auto' });
+        area.value = s.text;
+        schedule(0);
+      }, 'data-sample'),
+      h('label', { class: 'field', for: 'data-file' }, h('span', {}, 'Or upload a file'), file),
+      h('label', { class: 'field', for: 'data-text' }, h('span', {}, 'Paste text')),
+      area,
+    );
+  }
+
+  // ---- 2. how it was read -------------------------------------------------------------------
+  function drawRead(read: ReadResult): void {
+    const det = read.detection;
+    const cands = det?.grammars ?? [];
+    const evidence = cands.find((c) => c.grammar === read.grammar)?.evidence ?? [];
+    const pv = cands.find((c) => c.grammar === read.grammar)?.preview;
+    fill(readBox, 
+      heading('h-read', '2. How it was read'),
+      h('div', { class: 'row' },
+        select('Format', state.format, [['auto', `Detected${read.format ? `: ${read.format}` : ''}`], ...formats.map((f) => [f.id, f.label] as const)], (v) => { state.format = v; state.grammar = 'auto'; schedule(0); }, 'read-format'),
+        select('Grammar', state.grammar, [['auto', `Detected${read.grammar ? `: ${read.grammar}` : ''}`], ...grammars.map((g) => [g.id, g.label] as const)], (v) => { state.grammar = v; schedule(0); }, 'read-grammar'),
+      ),
+      evidence.length ? h('ul', { class: 'evidence', 'aria-label': 'Why this reading' }, ...evidence.map((e) => h('li', {}, e))) : null,
+      det?.needsConfirmation ? h('p', { class: 'note' }, `Please check: ${det.reasons.join('; ')}.`) : null,
+      pv ? h('p', { class: 'numbers' }, `${pv.items} items, ${pv.groups} groups, ${pv.edges} memberships; ${pv.multiParentItems} items in several groups.`) : null,
+      read.diagnostics.length
+        ? h('ul', { class: 'diagnostics', 'aria-label': 'Diagnostics' }, ...read.diagnostics.map((d) => h('li', { 'data-severity': d.severity }, `${d.severity}: ${d.message}`)))
+        : h('p', { class: 'ok' }, read.ok ? 'No problems found.' : ''),
+    );
+  }
+
+  // ---- 3. backend ---------------------------------------------------------------------------
+  function drawBackend(): void {
+    const d = catalog.get(state.backend);
+    const fields = (d?.fields ?? []).map((f) => {
+      const id = `bk-${f.name}`;
+      const v = state.backendOptions[f.name];
+      const input = h('input', {
+        id,
+        type: f.secret ? 'password' : f.type === 'number' ? 'number' : f.type === 'boolean' ? 'checkbox' : 'text',
+        autocomplete: 'off',
+        value: f.type === 'boolean' ? undefined : (v ?? ''),
+        checked: f.type === 'boolean' ? Boolean(v) : undefined,
+        onchange: (e: Event) => {
+          const t = e.target as HTMLInputElement;
+          state.backendOptions[f.name] = f.type === 'boolean' ? t.checked : f.type === 'number' ? (t.value === '' ? undefined : Number(t.value)) : t.value === '' ? undefined : t.value;
+          schedule(0);
+        },
+      });
+      return h('label', { class: 'field', for: id }, h('span', {}, `${f.label}${f.required ? ' *' : ''}${f.secret ? ' (kept only in this tab, never in the code or the link)' : ''}`), input);
+    });
+    fill(backendBox, 
+      heading('h-backend', '3. Where it lives'),
+      select('Backend', state.backend, backends().map((b) => [b.name, b.label] as const), (v) => { state.backend = v; state.backendOptions = {}; schedule(0); }, 'backend-name'),
+      ...fields,
+      state.backend === 'inMemory' ? h('p', { class: 'note', role: 'note' }, 'In memory: what you change here is lost when this tab closes. Pick a browser backend to keep it.') : null,
+    );
+  }
+
+  // ---- 4. view menu -------------------------------------------------------------------------
+  function drawViews(app: PolytagApp): void {
+    fill(viewBox, 
+      heading('h-view', '4. How it looks'),
+      h('ul', { class: 'menu' },
+        ...app.viewMenu.map((m) =>
+          h('li', { 'data-enabled': String(m.enabled) },
+            h('button', { type: 'button', 'aria-pressed': String(app.viewId === m.id), 'aria-disabled': String(!m.enabled), onclick: () => { if (!m.enabled) return; state.view = m.id; schedule(0); } }, m.label),
+            m.enabled ? null : h('span', { class: 'why' }, ` ${m.gaps.filter((g) => g.blocking).map((g) => GAP_MESSAGES[g.code]).join('; ')}`),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---- 6. export ----------------------------------------------------------------------------
+  async function drawExport(read: ReadResult): Promise<void> {
+    const choices = exportChoices(read.space, { format: state.exportFormat });
+    const chosen = state.exportGrammar === 'best' ? choices[0]?.grammar : state.exportGrammar;
+    const out = chosen ? await writeText(read.space, { format: state.exportFormat, grammar: chosen }) : undefined;
+    const summary = (c: (typeof choices)[number]): string => (c.loss.lossless ? 'lossless' : `loses ${c.loss.losses.filter((l) => l.severity !== 'encode').reduce((n, l) => n + l.count, 0)}`);
+    const pre = h('pre', { class: 'out', tabindex: '0', 'aria-label': 'Exported text' }, out?.text ?? '');
+    const copy = h('button', { type: 'button' }, 'Copy');
+    copy.addEventListener('click', pending(copy, async () => { await navigator.clipboard.writeText(out?.text ?? ''); status.textContent = 'Copied.'; }));
+    const save = h('button', { type: 'button' }, 'Download');
+    save.addEventListener('click', () => {
+      const url = URL.createObjectURL(new Blob([out?.text ?? ''], { type: 'text/plain' }));
+      const a = h('a', { href: url, download: `polytag-export.${state.exportFormat}` });
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+    fill(exportBox, 
+      heading('h-export', '6. Take it away'),
+      h('div', { class: 'row' },
+        select('Format', state.exportFormat, formats.map((f) => [f.id, f.label] as const), (v) => { state.exportFormat = v; state.exportGrammar = 'best'; void drawExport(read); }, 'export-format'),
+        select('Grammar', state.exportGrammar, [['best', 'Best (lossless first)'], ...choices.map((c) => [c.grammar, `${c.label}: ${summary(c)}`] as const)], (v) => { state.exportGrammar = v; void drawExport(read); }, 'export-grammar'),
+      ),
+      out?.loss.lossless ? h('p', { class: 'ok' }, 'Nothing is lost in this shape.') : h('ul', { class: 'loss', 'aria-label': 'What this shape loses' }, ...(out?.loss.losses ?? []).map((l) => h('li', { 'data-severity': l.severity }, `${l.severity}: ${l.message} (${l.count})`))),
+      pre,
+      h('p', {}, copy, ' ', save),
+    );
+  }
+
+  // ---- 7. code ------------------------------------------------------------------------------
+  function drawCode(app: PolytagApp): void {
+    const code = app.toCode();
+    const copy = h('button', { type: 'button' }, 'Copy code');
+    copy.addEventListener('click', pending(copy, async () => { await navigator.clipboard.writeText(code); status.textContent = 'Copied.'; }));
+    fill(codeBox, heading('h-code', '7. The code'), h('p', {}, 'This reproduces what you configured (secrets become environment variables, never values).'), h('pre', { class: 'out', tabindex: '0' }, code), copy);
+  }
+
+  // ---- the loop -----------------------------------------------------------------------------
+  async function refresh(): Promise<void> {
+    const me = ++run;
+    status.textContent = 'Reading…';
+    status.setAttribute('aria-busy', 'true');
+    try {
+      const read = await readText(state.text, { ...(state.filename ? { filename: state.filename } : {}), ...(state.format !== 'auto' ? { format: state.format } : {}), ...(state.grammar !== 'auto' ? { grammar: state.grammar } : {}) });
+      if (me !== run) return;
+      drawRead(read);
+      drawBackend();
+      current?.destroy();
+      current = undefined;
+      fill(liveBox, );
+      if (!read.ok || !read.format || !read.grammar) {
+        for (const b of [viewBox, exportBox, codeBox]) fill(b);
+        status.textContent = 'Fix the problems above to continue.';
+        return;
+      }
+      const backendConfig = { name: state.backend, ...(Object.keys(state.backendOptions).length ? { options: state.backendOptions } : {}) };
+      const app = await polytag({ data: { text: state.text, format: read.format, grammar: read.grammar, ...(read.params ? { params: read.params } : {}) }, backend: backendConfig, ...(state.view !== 'auto' ? { view: state.view } : {}) });
+      if (me !== run) return;
+      drawViews(app);
+      drawCode(app);
+      await drawExport(read);
+      await createBackend(catalog, state.backend, state.backendOptions, env); // a bad option form says so here, not in the view
+      current = state.backend === 'inMemory' ? app.mount(liveBox) : await app.open(liveBox);
+      status.textContent = `Read as ${read.format} / ${read.grammar}.`;
+    } catch (e) {
+      if (me === run) status.textContent = `Problem: ${message(e)}`;
+    } finally {
+      if (me === run) status.removeAttribute('aria-busy');
+    }
+  }
+
+  function schedule(ms = debounceMs): void {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { idle = refresh(); }, ms);
+  }
+
+  drawData();
+  idle = refresh();
+  return {
+    destroy() {
+      if (timer) clearTimeout(timer);
+      run++;
+      current?.destroy();
+    },
+    ready: async () => {
+      await idle;
+    },
+  };
+}
