@@ -29,7 +29,7 @@ async function loadGroupsCore() {
 }
 
 /**
- * What each profile is for: the one hand-written column (`null`: deprecated, left out). A profile
+ * What each profile is for: the one hand-written column (the deprecated ones are left out by groups-core's own list). A profile
  * missing here fails the generator, so a new profile cannot ship without a line in the skill.
  */
 const PROFILE_USES = {
@@ -38,7 +38,6 @@ const PROFILE_USES = {
   nestedTags: 'nested tags (`a/b`): many per item, the tag tree is a tree',
   labels: 'Gmail labels: many per item, the label tree is a tree',
   polyhierarchy: 'the general case: items and groups in several groups',
-  taxonomy: null, // deprecated in groups-core: it cannot hold a space with an edge
   thesaurus: 'typed edges (`is_a`, `part_of`, `related`) with closure per kind',
   folksonomy: 'flat tags whose memberships are per user',
   keyedTags: 'tags with a key (`key:value`): each key is a family with its own per-item limit',
@@ -85,8 +84,7 @@ export async function renderTables() {
 
   const n = (v) => (v === null || v === Infinity || v === undefined ? 'any' : v);
   const yn = (v) => (v ? 'yes' : 'no');
-  // Deprecated profiles are left out: groups-core's own list, and
-  // a `null` use below otherwise.
+  // Deprecated profiles are left out: groups-core's own list.
   const deprecated = groups.DEPRECATED_PROFILES ?? {};
   const profileRows = Object.values(groups.PROFILES)
     .filter((p) => !(p.name in deprecated))

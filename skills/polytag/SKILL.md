@@ -130,6 +130,10 @@ The group projections of zodal-groups remain the way to draw a group space on it
 
 React and shadcn renderers are not shipped; the renderers above are framework-free DOM.
 
+## 6. Changing the data after it is shown
+
+`await app.tagged({ embedded: { tags: 'tags' } })` gives zodal-groups' tagged collection over the same data: `tag`, `untag`, `bulkTag`, `renameGroup`, `mergeGroups`, `moveInGroup` (reorder; the space must be `ordered: true` in the `polytag()` config), `removeFromGroup` (the item stays), `deleteItem`, smart groups with `setRule` and `extent`, and `revert(result.inverse)` for undo; `tc.commands` are the same operations in acture's command shape, for a palette. A space is either **embedded** on a record field (`embedded: { spaceName: 'field' }`: memberships only, `contains` edges, no ranks) or a store space (the default: kinds, ranks, rules). It needs the optional peers `@zodal/groups-collection` and `@zodal/store`. Today it is a **detached copy**: what is done through it is not seen by `app.mount` or `app.open` (i2mint/polytag#47), so read the result from `tc.space(name)` or the provider.
+
 ## Rules that save a rewrite
 
 - **Drag means add; a modifier (Alt) means move.** A silent move would drop the item's other memberships. (Under single-parent profiles such as `filesystem`, `resolveDrop` currently refuses the drag of an item that already has a parent, even as a move: i2mint/zodal-groups#18.)
