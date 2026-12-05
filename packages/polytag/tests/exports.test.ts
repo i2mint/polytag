@@ -15,13 +15,13 @@ const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'));
 /** The named runtime exports of each subpath. */
 const EXPECTED: Record<string, string[]> = {
   '.': [
-    'CONTAINS', 'DEFAULT_MAX_BYTES', 'FORMAT_DEFAULTS', 'applyImport', 'assess', 'capabilitiesOf', 'collectionPortOf', 'compareOrder',
+    'CONTAINS', 'DEFAULT_MAX_BYTES', 'FORMAT_DEFAULTS', 'applyImport', 'applySeedImport', 'assess', 'capabilitiesOf', 'collectionPortOf', 'compareOrder',
     'compatibility', 'contentHash', 'createGrammarRegistry', 'defaultEdgeId', 'defaultGrammars',
     'defaultIsMembership', 'defineGrammar', 'delimited', 'delimitedParams', 'detect', 'diffSpaces',
     'edgeHash', 'edgeIdMinter', 'edgeRows', 'edgeRowsParams', 'emptySpace', 'exceedsBytes', 'exportChoices',
     'featuresOf', 'findCycles', 'formatDiagnostic', 'formattingLosses', 'fromCollectionSeed', 'grammarCodec',
     'isCompatible', 'limitValues', 'lossReport', 'membersMap', 'membersMapParams', 'nested', 'nestedParams',
-    'noDetection', 'nodeHash', 'nodeLink', 'nodeLinkParams', 'oneHot', 'oneHotParams', 'planImport', 'polytag',
+    'noDetection', 'nodeHash', 'nodeLink', 'nodeLinkParams', 'oneHot', 'oneHotParams', 'planImport', 'planSeedImport', 'polytag',
     'positionalOrders', 'previewOf', 'readText', 'reduce', 'roundTrip', 'sameValue', 'scopeSpace',
     'snapshotOf', 'stableStringify', 'suggestProfile', 'tagPaths', 'tagPathsParams', 'tagsArray', 'tagsArrayParams',
     'textCodec', 'toCollectionSeed', 'writeText',

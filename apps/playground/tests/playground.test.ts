@@ -79,4 +79,77 @@ describe('playground', () => {
     expect(off!.querySelector('button')!.getAttribute('aria-disabled')).toBe('true');
     app.destroy();
   });
+
+  it('importing into a backend that already holds data shows the plan first, and writes only when asked', async () => {
+    const held = { records: [{ id: 'zzz', label: 'Already here' }], spaces: { groups: { nodes: [{ id: 'zzz' }, { id: 'old-tag' }], edges: [{ id: 'contains:old-tag/zzz', parent: 'old-tag', child: 'zzz', kind: 'contains' }] } } };
+    window.localStorage.setItem('held', JSON.stringify(held));
+    const { root, app } = await mount();
+    const sel = root.querySelector<HTMLSelectElement>('#backend-name')!;
+    sel.value = 'localStorage';
+    sel.dispatchEvent(new Event('change'));
+    await settle();
+    const key = root.querySelector<HTMLInputElement>('#bk-storageKey')!;
+    key.value = 'held';
+    key.dispatchEvent(new Event('change'));
+    await settle();
+    await app.ready();
+    const plan = root.querySelector('.import-plan')!;
+    expect(plan.textContent).toMatch(/already holds 1 items/);
+    expect(plan.textContent).toMatch(/Nothing is written until you import/);
+    expect(JSON.parse(window.localStorage.getItem('held')!)).toEqual(held); // looking wrote nothing
+    plan.querySelector<HTMLButtonElement>('button')!.click();
+    await settle();
+    await app.ready();
+    const after = JSON.parse(window.localStorage.getItem('held')!);
+    expect(after.records.map((r: { id: string }) => r.id)).toContain('zzz'); // what was there stays
+    expect(after.records.length).toBeGreaterThan(1); // and the pasted data is added
+    app.destroy();
+  });
+
+  const pickHeld = async (held: unknown, key = 'held2', text?: string) => {
+    window.localStorage.setItem(key, JSON.stringify(held));
+    const m = await mount(text);
+    const sel = m.root.querySelector<HTMLSelectElement>('#backend-name')!;
+    sel.value = 'localStorage';
+    sel.dispatchEvent(new Event('change'));
+    await settle();
+    const input = m.root.querySelector<HTMLInputElement>('#bk-storageKey')!;
+    input.value = key;
+    input.dispatchEvent(new Event('change'));
+    await settle();
+    await m.app.ready();
+    return { ...m, key };
+  };
+
+  it('what differs is counted once, listed, and settled by the policy chosen; a backend holding only groups still gets a plan', async () => {
+    const id = 'a';
+    const held = { records: [{ id, label: 'Another label' }], spaces: { groups: { nodes: [{ id }], edges: [] } } };
+    const { root, app, key } = await pickHeld(held, 'held-conflict', JSON.stringify([{ id: 'a', label: 'Mine', tags: ['t'] }, { id: 'b', label: 'B', tags: [] }]));
+    const plan = root.querySelector('.import-plan')!;
+    expect(plan.querySelector('h3')!.id).toBe('h-import');
+    expect(plan.textContent).toMatch(/differ from what is there/);
+    expect(plan.querySelector(`li[data-action="conflict"]`)!.textContent).toContain(`items: conflict ${id} (label)`);
+    const policy = plan.querySelector<HTMLSelectElement>('#import-policy')!;
+    policy.value = 'update';
+    policy.dispatchEvent(new Event('change'));
+    plan.querySelector<HTMLButtonElement>('button')!.click();
+    await settle();
+    await app.ready();
+    expect(JSON.parse(window.localStorage.getItem(key)!).records.find((r: { id: string }) => r.id === id).label).toBe('Mine');
+    app.destroy();
+    const groupsOnly = await pickHeld({ records: [], spaces: { groups: { nodes: [{ id: 'g' }], edges: [] } } }, 'held-groups');
+    expect(groupsOnly.root.querySelector('.import-plan')!.textContent).toMatch(/already holds 0 items/);
+    groupsOnly.app.destroy();
+  });
+
+  it('a change made to the backend after the plan was shown is refused, not overwritten', async () => {
+    const { root, app, key } = await pickHeld({ records: [{ id: 'zzz' }], spaces: { groups: { nodes: [{ id: 'zzz' }], edges: [] } } }, 'held-race');
+    const elsewhere = JSON.stringify({ records: [{ id: 'zzz' }, { id: 'other-tab' }], spaces: { groups: { nodes: [{ id: 'zzz' }, { id: 'other-tab' }], edges: [] } } });
+    window.localStorage.setItem(key, elsewhere);
+    root.querySelector<HTMLButtonElement>('.import-plan button')!.click();
+    await settle();
+    expect(window.localStorage.getItem(key)).toBe(elsewhere); // not overwritten
+    expect(root.querySelector('.status')!.textContent).toMatch(/Not imported: .*changed elsewhere/);
+    app.destroy();
+  });
 });
