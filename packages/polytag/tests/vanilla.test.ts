@@ -165,4 +165,21 @@ describe('groupsNavigator: review regressions', () => {
     model.dispatch('set-scope', { scope: { kind: 'all' } });
     expect(el.querySelector('[data-groups-navigator] [aria-selected="true"]')).toBeNull();
   });
+
+  it('a group listed twice under one parent is drawn once, not refused', () => {
+    const seed: CollectionSeed = { records: [{ id: 'i1' }], spaces: { groups: { nodes: [{ id: 'i1' }, { id: 'a' }, { id: 'x' }], edges: [e('a', 'x'), { id: 'other:a/x', parent: 'a', child: 'x', kind: 'contains' }, e('x', 'i1')] } } };
+    const errors: unknown[] = [];
+    const { el } = mountSeed(seed, groupsNavigator({ surface: 'columns', onError: (x) => errors.push(x) }));
+    expect(errors).toEqual([]);
+    expect(row(el, 'a')).not.toBeNull();
+  });
+
+  it('a drawing that cannot be built is reported once, not on every change of scope', () => {
+    const errors: unknown[] = [];
+    const { model } = mount(groupsNavigator({ profile: 'filesystem', onError: (x) => errors.push(x) }));
+    model.dispatch('set-scope', { scope: { kind: 'group', group: 'food' } });
+    model.dispatch('set-scope', { scope: { kind: 'all' } });
+    model.dispatch('set-scope', { scope: { kind: 'unfiled' } });
+    expect(errors.length).toBe(1);
+  });
 });

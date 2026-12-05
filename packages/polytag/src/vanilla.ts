@@ -48,6 +48,7 @@ function groupsOf(groups: readonly GroupInfo[], profile: ProfileName): Groups {
   const ids = groups.map((g) => g.id);
   const h = hierarchyOf(ids, parentLookup(ids, groups));
   const kept: Edge[] = [];
+  const keptIds = new Set<string>(); // a group listed twice under one parent is one edge
   const done = new Set<string>();
   const onPath = new Set<string>();
   for (const root of h.roots) {
@@ -66,7 +67,11 @@ function groupsOf(groups: readonly GroupInfo[], profile: ProfileName): Groups {
       }
       const child = kids[top.next++]!;
       if (onPath.has(child)) continue; // the edge back up a cycle
-      kept.push({ id: edgeId(`contains:${top.id}/${child}`), parent: nodeId(top.id), child: nodeId(child), kind: 'contains' } as Edge);
+      const id = `contains:${top.id}/${child}`;
+      if (!keptIds.has(id)) {
+        keptIds.add(id);
+        kept.push({ id: edgeId(id), parent: nodeId(top.id), child: nodeId(child), kind: 'contains' } as Edge);
+      }
       if (!done.has(child)) {
         onPath.add(child);
         stack.push({ id: child, next: 0 });
@@ -114,6 +119,7 @@ export function groupsNavigator<R extends object = Record<string, unknown>>(opti
     let renderer: ColumnsRenderer | TreeRenderer | undefined;
     /** The path the user took to the current group (columns), or the group the tree last selected. */
     let trail: string[] = [];
+    let broken = false; // the groups as they are could not be drawn: no retry until they change
     let shown = ''; // the scope the drawing shows: `group:<id>`, `all`, `unfiled`
     const scopeKey = (s: Scope): string => (s.kind === 'group' ? `group:${s.group}` : s.kind);
     const choose = (id: string, path: readonly string[]): void => {
@@ -128,9 +134,12 @@ export function groupsNavigator<R extends object = Record<string, unknown>>(opti
       try {
         next = groupsOf(model.groups(), profile);
       } catch (error) {
+        broken = true;
         onError(error); // the last drawing stays
         return;
       }
+      broken = false;
+      const hadFocus = host.contains(doc.activeElement);
       renderer?.destroy();
       host.replaceChildren();
       groups = next;
@@ -141,6 +150,8 @@ export function groupsNavigator<R extends object = Record<string, unknown>>(opti
       // the path the user took, kept across a redraw when it still holds
       if (surface === 'columns' && trail.length && isPath(trail)) (renderer as ColumnsRenderer).reveal(trail as never);
       shown = '';
+      // focus stays in the navigator when it was there (the redrawn rows are new elements)
+      if (hadFocus) (host.querySelector('[tabindex="0"]') as HTMLElement | null)?.focus();
     };
     const sync = (): void => {
       const s = model.state().scope;
@@ -153,7 +164,7 @@ export function groupsNavigator<R extends object = Record<string, unknown>>(opti
         const target = s.kind === 'group' ? (trail[trail.length - 1] === s.group && isPath(trail) ? trail : (groups?.path(s.group)?.path.map(String) ?? [])) : [];
         trail = [...target];
         (renderer as ColumnsRenderer | undefined)?.reveal(target as never);
-      } else if (s.kind !== 'group' || trail[0] !== s.group) {
+      } else if (!broken && (s.kind !== 'group' || trail[0] !== s.group)) {
         // the tree keeps its own selection: redrawn so it does not show a scope the view has left
         trail = s.kind === 'group' ? [s.group] : [];
         build();
