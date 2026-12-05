@@ -49,6 +49,12 @@ export interface GroupInfo {
   readonly family?: string;
   /** A smart (computed) group: shown, never assigned by hand. */
   readonly smart?: boolean;
+  /**
+   * The groups this group is in (a group inside a group, a tag under its family), when the port
+   * knows them: the shell's tree and Miller columns nest by them (the tree under the first parent).
+   * When no group has any, they nest by `/` in ids.
+   */
+  readonly parents?: readonly string[];
 }
 
 /** Why one item of a write was not done, worded for a person. */
@@ -265,6 +271,11 @@ export interface ViewModelOf<R extends object, D> {
   items(): readonly ItemRow<R>[];
   /** Everything, Unfiled, and every group; Unfiled is always there. */
   scopes(): readonly ScopeEntry[];
+  /**
+   * A key that changes whenever `items()` would answer differently, apart from which items are
+   * selected: a renderer compares it to decide whether to redraw its rows, without walking them.
+   */
+  itemsKey(): string;
   /** One panel per facet the port offers (only the lens's `navigator.spaces`, in that order, when it names them). */
   facets(): readonly FacetPanel[];
   selection(): SelectionState;
@@ -1067,6 +1078,13 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     view,
     state: () => ({ scope, facets: termsObject(), filterText, messages }),
     facets,
+    itemsKey: () =>
+      view.layout.kind === 'triage'
+        ? (() => {
+            const t = triage(); // its queue is what items() shows: whatever decides it (a saved view's text too) is in it
+            return `${epoch}|triage|${t.problem ?? ''}|${t.queue.map((r) => r.id).join('\u0000')}`;
+          })()
+        : (base(), rowsMemo!.key),
     items: rows,
     scopes,
     selection,

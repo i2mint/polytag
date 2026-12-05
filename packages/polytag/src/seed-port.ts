@@ -215,7 +215,8 @@ export function collectionPortOf(seed: CollectionSeed, options: SeedPortOptions 
       return i.groupIds.map((id) => {
         const fam = i.families.get(id)?.[0];
         const node = i.nodes.get(id);
-        return { id, ...(node?.label !== undefined ? { label: node.label } : {}), ...(fam ? { family: fam.name } : {}) };
+        const parents = (i.parents.get(id) ?? []).filter((p) => !i.records.has(p));
+        return { id, ...(node?.label !== undefined ? { label: node.label } : {}), ...(fam ? { family: fam.name } : {}), parents };
       });
     },
     tag(ids, group) {
