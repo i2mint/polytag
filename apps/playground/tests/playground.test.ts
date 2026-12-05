@@ -278,3 +278,44 @@ describe('playground: sections with nothing to say take no room', () => {
     app.destroy();
   });
 });
+
+describe('design review follow-up (#63)', () => {
+  it('your data: the textarea first, then one Upload control (a file or a zip, or a folder) and the samples', async () => {
+    const { root, app } = await mount();
+    const box = root.querySelector('[aria-labelledby="h-data"]')!;
+    const order = [...box.querySelectorAll('#data-text, [data-upload], #data-sample')].map((n) => n.id || 'upload');
+    expect(order).toEqual(['data-text', 'upload', 'data-sample']);
+    expect(box.querySelectorAll('input[type="file"]:not([hidden])')).toHaveLength(0);
+    const clicked: string[] = [];
+    for (const id of ['data-file', 'data-folder']) root.querySelector<HTMLInputElement>(`#${id}`)!.click = () => void clicked.push(id);
+    root.querySelector<HTMLButtonElement>('[data-upload-file]')!.click();
+    root.querySelector<HTMLButtonElement>('[data-upload-folder]')!.click();
+    expect(clicked).toEqual(['data-file', 'data-folder']);
+    app.destroy();
+  });
+
+  it('share: Copy link is the primary action and says Copied on the button', async () => {
+    const { root, app } = await mount();
+    const writes: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t: string) => void writes.push(t) } });
+    const copy = root.querySelector<HTMLButtonElement>('[data-copy-link]')!;
+    expect(copy.classList.contains('primary')).toBe(true);
+    copy.click();
+    await settle();
+    expect(writes).toHaveLength(1);
+    expect(copy.textContent).toBe('Copied');
+    app.destroy();
+  });
+
+  it('the Upload menu closes on Escape and on a press outside it', async () => {
+    const { root, app } = await mount();
+    const menu = root.querySelector<HTMLDetailsElement>('[data-upload]')!;
+    menu.open = true;
+    menu.querySelector('button')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(menu.open).toBe(false);
+    menu.open = true;
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(menu.open).toBe(false);
+    app.destroy();
+  });
+});

@@ -60,6 +60,8 @@ const fill = (el: Element, ...children: Child[]): void => el.replaceChildren(...
 /** Text from outside (a link) as it may appear on the page: short, on one line. */
 const shown = (x: string): string => JSON.stringify(x.length > 40 ? `${x.slice(0, 40)}…` : x);
 
+/** How long Copy link says Copied. */
+const COPIED_MS = 2000;
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** Run `fn`, marking `button` pending (and ignoring repeats) until it settles: the acknowledgement is at once, on the button. */
@@ -98,13 +100,13 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   const backendBox = h('section', { 'aria-labelledby': 'h-backend' });
   const logBox = h('section', { class: 'event-log', 'aria-labelledby': 'h-log' });
   const importBox = h('section', { class: 'import-plan', 'aria-labelledby': 'h-import' });
-  const viewBox = h('section', { 'aria-labelledby': 'h-view' });
+  const viewBox = h('section', { class: 'wide', 'aria-labelledby': 'h-view' });
   const liveBox = h('div', { class: 'live', 'aria-label': 'The live view' });
-  const exportBox = h('section', { 'aria-labelledby': 'h-export' });
-  const codeBox = h('section', { 'aria-labelledby': 'h-code' });
+  const exportBox = h('section', { class: 'wide', 'aria-labelledby': 'h-export' });
+  const codeBox = h('section', { class: 'wide', 'aria-labelledby': 'h-code' });
   const shareBox = h('section', { 'aria-labelledby': 'h-share' });
   fill(root,
-    h('header', {}, h('h1', {}, 'polytag playground'), h('p', {}, 'Paste your tagged data, see how it is read, pick where it lives and how it looks, then take it away in any shape. Your data stays in this browser.')),
+    h('header', {}, h('h1', {}, 'polytag playground'), h('p', {}, 'Paste tagged data, try it in a view, take it away in any shape. It stays in this browser.')),
     status,
     dataBox,
     readBox,
@@ -112,7 +114,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     importBox,
     logBox,
     viewBox,
-    h('section', { 'aria-labelledby': 'h-live' }, h('h2', { id: 'h-live' }, '5. Try it'), liveBox),
+    h('section', { class: 'wide', 'aria-labelledby': 'h-live' }, h('h2', { id: 'h-live' }, '5. Try it'), liveBox),
     exportBox,
     codeBox,
     shareBox,
@@ -129,6 +131,17 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     );
 
   // ---- 1. data ------------------------------------------------------------------------------
+  /** Lucide's chevron-down, inline (DESIGN.md: one icon set, never a text glyph): says the Upload control opens a menu. */
+  const chevron = (): SVGSVGElement => {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', 'm6 9 6 6 6-6');
+    svg.append(path);
+    return svg;
+  };
+  let closeUploadOutside: ((e: Event) => void) | undefined;
   function drawData(): void {
     const area = h('textarea', { id: 'data-text', rows: '10', spellcheck: 'false', 'aria-label': 'Your data', oninput: (e: Event) => { state.text = (e.target as HTMLTextAreaElement).value; state.filename = undefined; state.sample = undefined; schedule(); } });
     area.value = state.text;
@@ -185,27 +198,54 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
         schedule(0);
       },
     });
+    file.hidden = true;
     const folder = h('input', {
       type: 'file',
       id: 'data-folder',
+      hidden: true,
       webkitdirectory: true,
       multiple: true,
       onchange: (e: Event) => { const files = [...((e.target as HTMLInputElement).files ?? [])]; if (files.length) void guarded(() => offer(fromFolder(files, isData), 'the folder')); },
     });
-    fill(dataBox, 
+    // one Upload control (#63): a file or a zip, or a folder (a browser asks for one or the other, so two choices under it)
+    const upload = h(
+      'details',
+      { class: 'upload', 'data-upload': '' },
+      h('summary', {}, 'Upload', chevron()),
+      h(
+        'div',
+        { class: 'upload-menu' },
+        h('button', { type: 'button', 'data-upload-file': '', onclick: (e: Event) => { (e.currentTarget as HTMLElement).closest('details')!.open = false; file.click(); } }, 'A file or a zip…'),
+        h('button', { type: 'button', 'data-upload-folder': '', onclick: (e: Event) => { (e.currentTarget as HTMLElement).closest('details')!.open = false; folder.click(); } }, 'A folder…'),
+      ),
+    );
+    // a menu closes on Escape (focus back on its summary) and on a press outside it
+    upload.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && upload.open) { upload.open = false; upload.querySelector('summary')!.focus(); }
+    });
+    closeUploadOutside = (e: Event) => {
+      if (upload.open && !upload.contains(e.target as Node)) upload.open = false;
+    };
+    root.ownerDocument.addEventListener('pointerdown', closeUploadOutside);
+    fill(dataBox,
       heading('h-data', '1. Your data'),
-      select('Or start from a sample', '', [['', 'Choose a sample…'], ...SAMPLES.map((s) => [s.id, s.label] as const)], (id) => {
-        const s = SAMPLES.find((x) => x.id === id);
-        if (!s) return;
-        Object.assign(state, { text: s.text, filename: s.filename, format: 'auto', grammar: 'auto', sample: s.id });
-        area.value = s.text;
-        schedule(0);
-      }, 'data-sample'),
-      h('label', { class: 'field', for: 'data-file' }, h('span', {}, 'Or upload a file or a zip'), file),
-      h('label', { class: 'field', for: 'data-folder' }, h('span', {}, 'Or a folder'), folder),
-      pickLabel,
-      h('label', { class: 'field', for: 'data-text' }, h('span', {}, 'Paste text')),
+      h('label', { class: 'field', for: 'data-text' }, h('span', {}, 'Paste it here')),
       area,
+      h(
+        'div',
+        { class: 'row data-sources' },
+        upload,
+        select('or start from a sample', '', [['', 'Choose a sample…'], ...SAMPLES.map((s) => [s.id, s.label] as const)], (id) => {
+          const s = SAMPLES.find((x) => x.id === id);
+          if (!s) return;
+          Object.assign(state, { text: s.text, filename: s.filename, format: 'auto', grammar: 'auto', sample: s.id });
+          area.value = s.text;
+          schedule(0);
+        }, 'data-sample'),
+      ),
+      file,
+      folder,
+      pickLabel,
     );
   }
 
@@ -382,6 +422,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
       exportGrammar: state.exportGrammar,
     };
   }
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   function drawShare(): void {
     let link;
     try {
@@ -391,13 +432,19 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     }
     const typed = Object.keys(state.backendOptions).length > 0;
     const box = h('input', { type: 'text', readonly: true, id: 'share-link', 'aria-label': 'Share link', value: link.url, onfocus: (e: Event) => (e.target as HTMLInputElement).select() });
-    const copy = h('button', { type: 'button' }, 'Copy link');
-    copy.addEventListener('click', pending(copy, async () => { await navigator.clipboard.writeText(link.url); status.textContent = 'Link copied.'; }, (e) => { status.textContent = `Not copied: ${message(e)}`; }));
+    const copy = h('button', { type: 'button', class: 'primary', 'data-copy-link': '' }, 'Copy link');
+    copy.addEventListener('click', pending(copy, async () => {
+      await navigator.clipboard.writeText(link.url);
+      status.textContent = 'Link copied.';
+      copy.textContent = 'Copied'; // on the button pressed (the feedback principle), then back
+      clearTimeout(copiedTimer); // a second press restarts it
+      copiedTimer = setTimeout(() => { copy.textContent = 'Copy link'; }, COPIED_MS);
+    }, (e) => { status.textContent = `Not copied: ${message(e)}`; }));
     fill(shareBox,
       heading('h-share', '8. Share this setup'),
       h('p', {}, state.sample ? 'The link carries your choices; the sample data comes from the playground itself.' : 'The link carries your choices, not your data: whoever opens it starts from the first sample and picks the same format, backend and view.'),
       typed ? h('p', { class: 'note' }, 'Backend options you typed (paths, addresses, credentials) are not in the link.') : null,
-      link.tier === 'too-long' ? h('p', { class: 'note', role: 'alert' }, 'This setup is too long for a link.') : h('p', {}, box, ' ', copy),
+      link.tier === 'too-long' ? h('p', { class: 'note', role: 'alert' }, 'This setup is too long for a link.') : h('p', { class: 'row share-row' }, copy, box),
     );
   }
 
@@ -493,6 +540,8 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   return {
     destroy() {
       if (timer) clearTimeout(timer);
+      clearTimeout(copiedTimer);
+      if (closeUploadOutside) root.ownerDocument.removeEventListener('pointerdown', closeUploadOutside);
       run++;
       current?.destroy();
     },

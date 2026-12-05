@@ -52,6 +52,8 @@ export interface LayoutHandle {
 
 /** The commands the layout gives a button; the rest need an argument (a group, a tag, text) a shell supplies. */
 export const LAYOUT_COMMANDS = ['select-all', 'clear-selection', 'create-item', 'remove-from-scope', 'delete', 'revert'] as const;
+/** The commands of the selection bar, drawn only while something is selected; the others stay on the toolbar. */
+const SELECTION_COMMANDS: ReadonlySet<string> = new Set(['clear-selection', 'remove-from-scope', 'delete']);
 
 /** Rows drawn by the table, list and cards before "Show more". */
 const DEFAULT_MAX_ROWS = 500;
@@ -151,9 +153,13 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
   const header = make('input', { type: 'checkbox', 'data-select-header': '', 'aria-label': 'Select all items in scope' });
   const titleInput = make('input', { type: 'text', 'data-new-title': '', 'aria-label': 'Title of the new item', placeholder: 'New item title' });
   const buttons = make('span', { 'data-commands': '' });
+  // what acts on the selection only, shown only while something is selected, in the toolbar row in place of the
+  // new-item box (i2mint/polytag#63): selection replaces the bar's creating part, so the rows below do not move
+  const selectionBar = make('div', { role: 'group', 'aria-label': 'Selected items', 'data-selection-bar': '' });
+  selectionBar.hidden = true;
   const messagesEl = make('div', { role: 'alert', 'data-messages': '' });
   const content = make('div', { 'data-content': '' });
-  bar.append(header, titleInput, buttons);
+  bar.append(header, selectionBar, titleInput, buttons);
   root.append(live, periodLive, bar, messagesEl, content);
 
   const chips = (row: ItemRow<R>): HTMLElement => {
@@ -208,6 +214,9 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
       shownRows = pageRows;
     }
     bar.hidden = layout === 'triage'; // one item at a time: no select-all, no new-item box (Undo is on the card)
+    const selecting = layout !== 'triage' && selection.count > 0;
+    selectionBar.hidden = !selecting;
+    titleInput.hidden = selecting; // its text stays, and comes back with it
 
     // live region: text only when it changes
     const triageNow = layout === 'triage' ? model.triage() : undefined;
@@ -218,21 +227,27 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
 
     // command buttons, rebuilt only when what they say or allow changes (the title box persists)
     const commands = layout === 'triage' ? [] : model.commands().filter((c) => (LAYOUT_COMMANDS as readonly string[]).includes(c.id)); // triage keeps its commands on the card
-    const sig = JSON.stringify([commands.map((c) => [c.id, c.label, c.enabled, c.reason ?? '']), rows.length]);
+    const scopeNow = model.state().scope;
+    const editableScope = scopeNow.kind === 'group' && !model.groups().find((g) => g.id === scopeNow.group)?.smart;
+    const sig = JSON.stringify([commands.map((c) => [c.id, c.label, c.enabled, c.reason ?? '']), rows.length, editableScope]);
     const focused = doc.activeElement;
-    const focusedCommand = focused && buttons.contains(focused) ? focused.getAttribute('data-command') : null;
+    const focusedCommand = focused && (buttons.contains(focused) || selectionBar.contains(focused)) ? focused.getAttribute('data-command') : null;
     if (sig !== commandSig) {
       commandSig = sig;
-      buttons.replaceChildren(
-        ...commands.map((cmd) => {
+      const drawn = commands.map((cmd) => {
           const label = cmd.id === 'select-all' ? `Select all matching (${rows.length})` : cmd.label;
           const b = make('button', { type: 'button', ...(cmd.id === 'select-all' ? { 'data-select-all': '' } : {}), 'data-command': cmd.id, ...(cmd.destructive ? { 'data-destructive': 'true' } : {}) }, label);
           b.disabled = !cmd.enabled;
           if (!cmd.enabled && cmd.reason) b.title = cmd.reason;
           return b;
-        }),
-      );
+        });
+      buttons.replaceChildren(...drawn.filter((b) => !SELECTION_COMMANDS.has(b.getAttribute('data-command')!)));
+      // Remove from the group only inside a group edited by hand: elsewhere it can never apply, and a bar of what acts on the selection does not list it
+      selectionBar.replaceChildren(...drawn.filter((b) => SELECTION_COMMANDS.has(b.getAttribute('data-command')!) && (editableScope || b.getAttribute('data-command') !== 'remove-from-scope')));
     }
+
+    const create = buttons.querySelector<HTMLElement>('[data-command="create-item"]');
+    if (create) create.hidden = selecting;
 
     // messages: rebuilt (and so re-announced) only when they differ
     const ms = model.state().messages;
@@ -510,9 +525,10 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
       (focusTarget ?? all[Math.min(Math.max(focusIndex, 0), all.length - 1)] ?? header).focus();
     }
     if (focusedCommand !== null) {
-      const again = [...buttons.querySelectorAll<HTMLButtonElement>('button[data-command]')].find((b) => b.getAttribute('data-command') === focusedCommand);
+      const again = [...bar.querySelectorAll<HTMLButtonElement>('button[data-command]')].find((b) => b.getAttribute('data-command') === focusedCommand && !b.closest('[hidden]'));
       if (again && !again.disabled) again.focus();
-      else if (doc.activeElement === doc.body || !el.contains(doc.activeElement)) (boxes()[0] ?? header).focus();
+      // the button went (or its bar did, with the selection): the focus goes to the items, never to the page
+      else if (doc.activeElement === doc.body || !el.contains(doc.activeElement) || doc.activeElement?.closest('[hidden]')) (boxes()[0] ?? header).focus();
     }
   };
 

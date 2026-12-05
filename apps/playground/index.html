@@ -6,6 +6,8 @@
     <meta name="theme-color" content="#2f5d50" />
     <meta name="description" content="Try polytag: paste tagged data, pick a grammar, a backend and a view, and export it in any shape." />
     <title>polytag playground</title>
+    <!-- dark mode before the first paint (theme.css keys it on .dark; src/main.ts follows later changes) -->
+    <script>if (matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.classList.add('dark');</script>
   </head>
   <body>
     <main id="app"></main>
