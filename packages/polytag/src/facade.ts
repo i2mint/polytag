@@ -35,9 +35,10 @@ import { createBackend, defaultBackends, type BackendDescriptor, type BackendEnv
 import type { Registry } from './internal/registry.js';
 import { capabilitiesOf } from './capabilities.js';
 import { collectionPortOf, type SeedPort } from './seed-port.js';
-import { type CollectionSeed, toCollectionSeed } from './collection-seed.js';
+import { type CollectionSeed, fromCollectionSeed, toCollectionSeed } from './collection-seed.js';
 import type { Diagnostic } from './grammar.js';
-import { readText, type ReadOptions } from './io.js';
+import { readText, writeText, type ReadOptions } from './io.js';
+import type { LossReport } from './loss.js';
 import { featuresOf } from './model/features.js';
 import type { SnapshotNode, SpaceSnapshot } from './model/snapshot.js';
 import {
@@ -117,7 +118,28 @@ export interface OpenedApp extends MountedApp {
   flush(): Promise<void>;
 }
 
+/**
+ * The layout a backend's document is in, when it is not the app's own seed: `open` reads it
+ * with this grammar and writes it back with the same one (the codec is the one place that knows
+ * the layout; the backend stays a document store). The document is JSON, so the format is
+ * `json`: a layout in another format needs a text backend, which the catalog does not have yet.
+ */
+export interface OpenCodec {
+  /** A grammar id: `tags-array` for a `meta.json` of records with tags, `members-map` for ordered member lists... */
+  readonly grammar: string;
+  readonly params?: Readonly<Record<string, unknown>>;
+  /** The name the layout's primary space takes in the app (`space` of `open`, default `groups`). */
+  readonly primary?: string;
+}
+
 export interface OpenOptions {
+  readonly codec?: OpenCodec;
+  /**
+   * Asked before a save through `codec` that loses something the layout cannot hold (a rank,
+   * a label...), with the loss report; return `true` to save anyway. Default: refuse, and
+   * report the loss as an error, so nothing is silently dropped from someone's files.
+   */
+  readonly onLoss?: (loss: LossReport) => boolean | Promise<boolean>;
   readonly space?: string;
   /** What the backend may use: a `storage`, a `fetch`. Default: the page's `localStorage` and `fetch`. */
   readonly env?: BackendEnv;
@@ -254,6 +276,8 @@ function defaultEnv(backend: string): BackendEnv {
   return { ...(storage ? { storage } : {}), ...(typeof g.fetch === 'function' ? { fetch: g.fetch.bind(globalThis) as never } : {}) };
 }
 
+const omitLabel = ({ label: _label, ...rest }: SnapshotNode): SnapshotNode => rest;
+
 /** The one call. Rejects (with the diagnostics) when the data does not read, and on a config that does not fit. */
 export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
   const data = config?.data;
@@ -378,6 +402,37 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       let seed = collection;
       let readOnly = false;
       let stored: unknown;
+      const codec = openOptions.codec;
+      const primary = codec?.primary ?? wanted ?? 'groups'; // by default the space being viewed is the layout's own
+      let readParams: Readonly<Record<string, unknown>> | undefined; // what the read detected (the file's shape), written back the same
+      /** The stored document as a collection: the app's own seed, or the layout read through the codec. */
+      const decode = async (doc: unknown): Promise<CollectionSeed> => {
+        if (!codec) {
+          checkSeed(doc);
+          return doc;
+        }
+        const read = await readText(JSON.stringify(doc), { format: 'json', grammar: codec.grammar, ...(codec.params ? { params: codec.params } : {}) });
+        if (!read.ok) throw new Error(read.diagnostics.filter((d) => d.severity === 'error').map((d) => d.message).join('; ') || 'it does not read');
+        // a read that had to guess (a repeated id, a coerced value) would be saved as the guess: not without a person looking at the file
+        const warned = read.diagnostics.filter((d) => d.severity === 'warning');
+        if (warned.length) throw new Error(`it reads only with warnings (${warned.map((d) => d.message).join('; ')}); fix the file first`);
+        readParams = read.params;
+        return toCollectionSeed(read, { primary });
+      };
+      /** What is saved: the seed, or the layout written through the codec (refused when it would lose something nobody agreed to lose). */
+      const encode = async (seed: CollectionSeed): Promise<unknown> => {
+        if (!codec) return seed;
+        const parts = fromCollectionSeed(seed, { primary });
+        // a group made in the app with the name typed for it ("Brand New" -> brand-new) has a label that is only its id spelt out: nothing to lose
+        const plain = (n: SnapshotNode): SnapshotNode => (typeof n.label === 'string' && n.label.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') === n.id ? omitLabel(n) : n);
+        const space: SpaceSnapshot = { nodes: parts.space.nodes.map(plain), edges: parts.space.edges };
+        const params = { ...(readParams ?? {}), ...(codec.params ?? {}) };
+        const written = await writeText(space, { format: 'json', grammar: codec.grammar, ...(Object.keys(params).length ? { params } : {}), spaces: parts.spaces });
+        if (!written.loss.lossless && !(await (openOptions.onLoss ?? (() => false))(written.loss))) {
+          throw new Error(`not saved: writing this layout would lose ${written.loss.losses.filter((l) => l.severity !== 'encode').map((l) => `${l.count} (${l.kind})`).join(', ')}; pass onLoss to agree to it`);
+        }
+        return JSON.parse(written.text) as unknown;
+      };
       try {
         stored = await store.load();
       } catch (error) {
@@ -387,17 +442,18 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       }
       if (stored !== undefined) {
         let problem: string | undefined;
+        let decoded: CollectionSeed | undefined;
         try {
-          checkSeed(stored);
-          if (wanted !== undefined && !Object.hasOwn(stored.spaces, wanted)) problem = `it has no space ${JSON.stringify(wanted)} (it has: ${Object.keys(stored.spaces).join(', ') || 'none'})`;
-          else if (stored.records.length > maxRecords) problem = `it has more than ${maxRecords} records`;
+          decoded = await decode(stored);
+          if (wanted !== undefined && !Object.hasOwn(decoded.spaces, wanted)) problem = `it has no space ${JSON.stringify(wanted)} (it has: ${Object.keys(decoded.spaces).join(', ') || 'none'})`;
+          else if (decoded.records.length > maxRecords) problem = `it has more than ${maxRecords} records`;
         } catch (error) {
           problem = error instanceof Error ? error.message : String(error);
         }
-        if (problem) {
+        if (problem || !decoded) {
           report(new Error(`the stored document is not a collection this view can use (${problem})`));
           readOnly = openOptions.onInvalidStored !== 'replace';
-        } else seed = stored as CollectionSeed;
+        } else seed = decoded;
       }
       let mounted: MountedApp;
       try {
@@ -416,9 +472,9 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       const write = (): void => {
         const text = JSON.stringify(mounted.toSeed());
         if (text === lastSaved) return; // looking is not a change: do not write (and do not erase another writer's)
-        const doc = JSON.parse(text) as unknown;
+        const snapshot = JSON.parse(text) as CollectionSeed;
         lastSaved = text;
-        chain = chain.then(() => store.save(doc)).catch((error) => {
+        chain = chain.then(async () => store.save(await encode(snapshot))).catch((error) => {
           lastSaved = undefined; // the next change tries again with the whole state
           report(error);
         });
