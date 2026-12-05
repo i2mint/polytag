@@ -7,7 +7,9 @@
  *
  * The navigator has the surfaces of `NavigatorSurfaceSchema`: `tree` (group ids with `/`
  * nest), `columns` (drawn as the tree: a second column per level is for a later slice),
- * `facets` (a flat list with counts) and `groupChips` (a row of toggle chips); `auto` picks by
+ * `facets` (a flat list with counts; with several spaces, or the spaces the lens names, one
+ * panel per space with toggle buttons and counts, any value within a panel and every panel, ADR
+ * 0005) and `groupChips` (a row of toggle chips); `auto` picks by
  * the `profile` option (filesystem and nested tags: tree; polyhierarchy, thesaurus and
  * taxonomy: columns; anything else: facets). A click goes to the scope the model gave the
  * button (a group named like a pseudo-scope stays a group).
@@ -99,6 +101,14 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
     if (sameScope(s.scope, model.state().scope)) b.setAttribute('aria-current', 'true');
     return b;
   };
+  /** The facet panels the `facets` surface draws: when the lens names its spaces, or the data has more than one. */
+  const facetPanels = () => {
+    const nav = model.view.navigator;
+    // only a lens that asks for facets gets panels: `auto` (and every other surface) keeps the group scopes
+    if (nav?.surface !== 'facets') return [];
+    const panels = model.facets();
+    return nav.spaces || panels.length > 1 ? panels : [];
+  };
   const drawNavigator = (): void => {
     if (!nav) return;
     const surface = surfaceFor(model.view.navigator?.surface, options.profile);
@@ -108,6 +118,7 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
     const fixed = entries.slice(0, 2);
     const groups = entries.slice(2);
     const holder = make('div');
+    let panels: ReturnType<typeof facetPanels> = [];
     if (surface === 'groupChips') {
       const row = make('div', { role: 'group' });
       for (const s of entries) row.append(scopeButton(s, indexOf.get(s)!));
@@ -155,6 +166,34 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
         head.append(item);
       }
       holder.append(head, build(undefined, 0));
+    } else if ((panels = facetPanels()).length > 0) {
+      // one panel per space (ADR 0005): any value within a panel, every panel with a choice
+      const head = make('ul');
+      // All, Unfiled, and the group scope when one is set (by a saved view, a command): what narrows the list is always shown
+      const current = model.state().scope;
+      const shownScopes = [...fixed, ...groups.filter((g) => sameScope(g.scope, current))];
+      for (const s of shownScopes) {
+        const item = make('li');
+        item.append(scopeButton(s, indexOf.get(s)!));
+        head.append(item);
+      }
+      holder.append(head);
+      for (const panel of panels) {
+        const section = make('section', { 'data-facet': panel.space, role: 'group', 'aria-label': panel.label });
+        const title = make('div', { 'data-facet-title': '' });
+        title.append(make('span', {}, panel.label));
+        if (panel.active) title.append(make('button', { type: 'button', 'data-facet-clear': panel.space, 'aria-label': `Clear ${panel.label}` }, 'Clear'));
+        const ul = make('ul');
+        for (const v of panel.values) {
+          const b = make('button', { type: 'button', 'data-facet-space': panel.space, 'data-facet-value': v.id, 'aria-pressed': String(v.selected) }, `${v.label} (${v.count})`);
+          if (v.count === 0 && !v.selected) b.disabled = true; // shown, so the panel keeps its shape, but nothing to narrow to
+          const item = make('li');
+          item.append(b);
+          ul.append(item);
+        }
+        section.append(title, ul);
+        holder.append(section);
+      }
     } else {
       const ul = make('ul');
       for (const s of entries) {
@@ -243,8 +282,20 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
     lastDispatchedFilter = state.filterText;
     const active = doc.activeElement;
     const focusScope = active && nav?.contains(active) ? active.getAttribute('data-scope') : null;
+    const inNav = active && nav?.contains(active) ? active : null;
+    const focusFacet = inNav?.hasAttribute('data-facet-value') ? { space: inNav.getAttribute('data-facet-space'), value: inNav.getAttribute('data-facet-value') } : null;
+    const focusClear = inNav?.getAttribute('data-facet-clear') ?? null;
     drawNavigator();
     if (focusScope !== null) [...(nav?.querySelectorAll<HTMLElement>('[data-scope]') ?? [])].find((n) => n.getAttribute('data-scope') === focusScope)?.focus();
+    const navButtons = (): HTMLElement[] => [...(nav?.querySelectorAll<HTMLElement>('button') ?? [])];
+    const firstEnabledIn = (space: string | null): HTMLElement | undefined => navButtons().find((n) => n.getAttribute('data-facet-space') === space && !(n as HTMLButtonElement).disabled);
+    if (focusFacet) {
+      // a value toggled off may now be disabled (nothing to show): focus stays in its panel
+      const same = navButtons().find((n) => n.getAttribute('data-facet-space') === focusFacet.space && n.getAttribute('data-facet-value') === focusFacet.value);
+      (same && !(same as HTMLButtonElement).disabled ? same : firstEnabledIn(focusFacet.space))?.focus();
+    }
+    // the Clear button goes with the last choice: focus stays in its panel
+    if (focusClear !== null) (navButtons().find((n) => n.getAttribute('data-facet-clear') === focusClear) ?? firstEnabledIn(focusClear))?.focus();
     drawInspector();
   };
 
@@ -269,6 +320,16 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
   const onClick = (event: Event): void => {
     const target = event.target as Element | null;
     if (!alive || !target || typeof target.closest !== 'function') return;
+    const value = target.closest('button[data-facet-value]');
+    if (value && nav?.contains(value) && !(value as HTMLButtonElement).disabled) {
+      model.dispatch('toggle-facet', { space: value.getAttribute('data-facet-space'), value: value.getAttribute('data-facet-value') });
+      return;
+    }
+    const clear = target.closest('button[data-facet-clear]');
+    if (clear && nav?.contains(clear)) {
+      model.dispatch('clear-facets', { space: clear.getAttribute('data-facet-clear') });
+      return;
+    }
     const scope = target.closest('button[data-scope]');
     if (scope && nav?.contains(scope)) {
       const entry = entries[Number(scope.getAttribute('data-scope-index'))];

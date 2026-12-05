@@ -1,0 +1,28 @@
+# ADR 0005 — Facets across spaces: the view narrows by a conjunction of spaces
+
+*Status: accepted · 2026-12-05 · issue: [i2mint/polytag#56](https://github.com/i2mint/polytag/issues/56) · decided as recommended; reopen the issue to override · amends [ADR 0002](0002-view-model-port-and-contract.md)*
+
+## Context
+
+A collection can carry several group spaces: a document store's meta has `tags`, `source` and `kind` per document, and the `tags-array` grammar's `spaces` param reads `source` and `kind` as spaces of their own. The view model talks to one space (the port's), and its scope is one group of it (`Scope`: all, unfiled, or one group). So the `faceted` view drew the tags facet only.
+
+A faceted browser needs the other spaces as panels, with counts, any value within a panel and every panel with a choice (the convention of faceted search: OR within a facet, AND across facets, and a panel's counts computed as if its own choice were not made).
+
+## Decision
+
+1. **The port offers its spaces as facets, read-only.** `AsyncCollectionPort.facets?(): readonly PortFacet[]`, each `{ space, label?, values, of(id) }`: the space's groups as values (the same groups the port's own space has: group nodes and edge parents, less family roots, which name a family rather than a value), and for an item the groups that contain it. Optional: a port without it has no facets. The seed port offers every space of its data (the one it writes included); `taggedPort` offers the same, read from the collection. Writes stay on the port's one space: facets narrow, they do not tag.
+2. **The view's narrowing is a conjunction**: the scope (unchanged: all, unfiled or one group of the port's space) AND the facets' choices (`FacetTerms`: for each space, the values chosen; an item matches a space when it has any chosen value) AND the text filter. The facets narrow at the same stage as the text filter, after the scope: a selected item they hide is counted as hidden by the filter (and kept or dropped as the lens's `selectionAcrossFilter` says), not silently dropped. `Scope` is not widened: every saved view, link, layout and test that knows it keeps working, and the facets are a second, independent part of the state (`state().facets`).
+3. **Two view commands**: `toggle-facet { space, value }` and `clear-facets { space? }`. They change only what is shown (they run at once, even while a write is in flight, ADR 0004 §3), and a lens whose selection drops what a filter hides drops it here too. An unknown space or value is refused with what is wrong. A choice the data no longer has (a value undone, a space gone) is dropped when the data changes, with one message, rather than emptying the list with nothing to press. A triage lens has no facets: its queue is its own. Only a lens that asks for facets (`navigator.surface: 'facets'`) has them: in any other lens nothing would show what narrows the list, so there are no facet commands and a saved choice is said not to apply.
+4. **`facets()` gives one panel per facet**: its values with a count each (the items the scope, the text filter and the *other* panels' choices keep that have the value) and whether it is chosen, computed once per change of the data, the scope, the choices or the text. The lens's `navigator.spaces` picks the panels and their order; by default, every space the port offers.
+5. **The choices are part of a saved view**: `SavedView.facets` (same shape as `FacetTerms`), so they ride in a share link. Applying a saved view drops a space or a value the data no longer has, or a space the lens does not show, and says which in one message. `isDirty` compares the choices as sets, and an empty `facets` as none.
+6. **The shell's `facets` surface** draws one panel per space when the lens asks for that surface (`navigator.surface: 'facets'`, as the `faceted` view does; `auto` and every other surface keep the group scopes) and names its spaces or the data has more than one: a titled group of toggle buttons (`aria-pressed`) with counts, a value with nothing to show disabled but kept (so the panel keeps its shape), a Clear button on a panel with a choice, focus kept on the pressed value (or in its panel after Clear). All items and Unfiled stay at the top, with the group scope when one is set (by a saved view or a command), so what narrows the list is always on screen. With one space and no named spaces it is the flat list it was.
+
+## Consequences
+
+- No caller changes: `Scope`, `set-scope`, the layouts and every existing saved view are as they were. A port without `facets` sees no difference.
+- `app.mount` and `app.open` on data with several spaces show every space as a facet in the `faceted` view, with no option: the seed port they build has all spaces. Other views are unchanged.
+- `ViewState.facets` and `ViewModelOf.facets()` are new required members: a hand-written implementation of the model's interface must add them.
+- No "(none)" value per space yet (items without a `source`): an addition to the panel when wanted.
+- Counts are computed over the items in memory, one pass per panel. Fine for what a browser holds; a store that counts on the server (a search backend) would offer counts through the port, an addition to `PortFacet` when one exists.
+- Values are the groups that contain an item directly. A hierarchical facet (a value's count including its sub-groups) is a later addition (`zodal-groups` projections compute it), not needed by the flat facets that prompted this.
+- Rejected: widening `Scope` into a conjunction (`{ kind: 'facets', terms }`). It would put two different gestures (going to a group, narrowing by facets) in one field, so every consumer of `Scope` and every saved view would change for a feature most views do not use.

@@ -109,6 +109,12 @@ export interface AsyncCollectionPort<R extends object = Record<string, unknown>>
    * took off from an item the tag was refused for.
    */
   retag?(ids: readonly string[], change: { readonly remove: readonly string[]; readonly add: string }): MaybePromise<WriteResult>;
+  /**
+   * The group spaces an item can be narrowed by, one facet each, read-only (ADR 0005): the space the
+   * port writes and the others the data carries (a source, a kind). Optional: without it the view
+   * has no facets.
+   */
+  facets?(): readonly PortFacet[];
   /** Vouch for an inverse this port made (the model otherwise takes back only inverses it handed out itself, so an app restoring its history after a reload says so here). */
   isInverse?(inverse: unknown): boolean;
   /**
@@ -120,6 +126,28 @@ export interface AsyncCollectionPort<R extends object = Record<string, unknown>>
    */
   subscribe?(listener: (change?: PortChange) => void): () => void;
 }
+
+/** One group space as a facet: its values (its groups) and, for an item, the values it has (the groups that contain it). */
+export interface PortFacet {
+  readonly space: string;
+  readonly label?: string;
+  readonly values: readonly { readonly id: string; readonly label?: string }[];
+  /** The values item `id` has in this space. */
+  of(id: string): readonly string[];
+}
+
+/** A facet as the view shows it: its values with counts, and which are chosen. */
+export interface FacetPanel {
+  readonly space: string;
+  readonly label: string;
+  /** Every value with the number of items it would show, given the scope, the text filter and the other facets' choices. */
+  readonly values: readonly { readonly id: string; readonly label: string; readonly count: number; readonly selected: boolean }[];
+  /** Some value of this facet is chosen. */
+  readonly active: boolean;
+}
+
+/** The facets' choices: for each space, the values chosen. Items match ANY value of a space and EVERY space with a choice. */
+export type FacetTerms = Readonly<Record<string, readonly string[]>>;
 
 /** What a port says about a change: the result of the write of this port that made it, if one did. */
 export interface PortChange {
@@ -223,6 +251,8 @@ export interface TriageState<R extends object = Record<string, unknown>> {
 
 export interface ViewState {
   readonly scope: Scope;
+  /** The facets' choices, AND-ed with the scope (ADR 0005): empty when nothing is chosen. */
+  readonly facets: FacetTerms;
   readonly filterText: string;
   readonly messages: readonly Message[];
 }
@@ -235,6 +265,8 @@ export interface ViewModelOf<R extends object, D> {
   items(): readonly ItemRow<R>[];
   /** Everything, Unfiled, and every group; Unfiled is always there. */
   scopes(): readonly ScopeEntry[];
+  /** One panel per facet the port offers (only the lens's `navigator.spaces`, in that order, when it names them). */
+  facets(): readonly FacetPanel[];
   selection(): SelectionState;
   /** The selected rows the inspector shows (only those in view). */
   inspected(): readonly ItemRow<R>[];
@@ -381,6 +413,52 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     snap = { epoch, records, ids, chips, groups: port.groups() };
     return snap;
   };
+  /** The facets' choices: space → the values chosen (ADR 0005). */
+  let terms = new Map<string, Set<string>>();
+  let facetMemo: { epoch: number; facets: readonly PortFacet[]; byId: Map<string, PortFacet> } | undefined;
+  /** The facets the port offers and the lens shows, read once per data change. */
+  const portFacets = (): { facets: readonly PortFacet[]; byId: Map<string, PortFacet> } => {
+    if (facetMemo?.epoch === epoch) return facetMemo;
+    // only a lens that asks for facets has them: elsewhere nothing would show what narrows the list
+    const all = view.navigator?.surface === 'facets' ? (port.facets?.() ?? []) : [];
+    const wanted = view.navigator?.spaces;
+    const facets = wanted ? wanted.flatMap((n) => all.filter((f) => f.space === n)) : all;
+    const byId = new Map(facets.map((f) => [f.space, f]));
+    facetMemo = { epoch, facets, byId };
+    // a choice the data no longer has (a value undone, a space gone) is dropped, and said: kept, it would empty the list with nothing to press
+    const gone: string[] = [];
+    for (const [space, chosen] of terms) {
+      const f = byId.get(space);
+      const known = new Set(f?.values.map((v) => v.id) ?? []);
+      for (const v of chosen) if (!known.has(v)) gone.push(f ? `${JSON.stringify(v)} of ${f.label ?? space}` : `the facet ${JSON.stringify(space)}`);
+    }
+    if (gone.length) {
+      terms = new Map([...terms].map(([k, v]) => [k, new Set([...v].filter((x) => byId.get(k)?.values.some((y) => y.id === x)))] as const).filter(([, v]) => v.size > 0));
+      messages = [...messages, { kind: 'info', text: `no longer in the data, so no longer narrowing: ${gone.join(', ')}` }];
+    }
+    return facetMemo;
+  };
+  /** Item `id` matches every facet with a choice (one of its chosen values), leaving out `except`. */
+  const matchesFacets = (id: string, except?: string): boolean => {
+    const { byId } = portFacets();
+    for (const [space, chosen] of terms) {
+      if (space === except || chosen.size === 0) continue;
+      const f = byId.get(space);
+      if (!f || !f.of(id).some((v) => chosen.has(v))) return false;
+    }
+    return true;
+  };
+  /** The choices in a stable order (the panels', then the values'), so a view toggled off and on again reads the same. */
+  const termsObject = (): FacetTerms => {
+    const out: Record<string, string[]> = {};
+    for (const f of facetMemo?.facets ?? []) {
+      const chosen = terms.get(f.space);
+      if (chosen?.size) out[f.space] = f.values.map((v) => v.id).filter((v) => chosen.has(v));
+    }
+    for (const [k, v] of terms) if (v.size && !(k in out)) out[k] = [...v].sort();
+    return out;
+  };
+
   const dataChanged = (): void => {
     epoch++;
     rowsMemo = undefined;
@@ -390,6 +468,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
       const unfiled = new Set(s.ids.filter((id) => !(s.chips.get(id) ?? []).some((c) => c.kind === 'static')));
       skipOrder = skipOrder.filter((i) => unfiled.has(i));
     }
+    portFacets(); // now, so a choice the data no longer has is dropped (and said) within the change being announced
   };
   /** The results this model's own writes got back: a port notice naming one of them is not someone else's change. */
   const mine = new WeakSet<object>();
@@ -420,15 +499,16 @@ export function createViewModel<R extends object = Record<string, unknown>>(
       return { scoped: queue, shown: queue };
     }
     const s = snapshot();
-    const key = `${epoch}|${JSON.stringify(scope)}|${filterText}`;
+    portFacets(); // first: a choice the data no longer has is dropped before the key is taken
+    const key = `${epoch}|${JSON.stringify(scope)}|${JSON.stringify(termsObject())}|${filterText}`;
     if (rowsMemo?.key === key) return rowsMemo;
     const needle = filterText.trim().toLowerCase();
     const scoped = s.records
       .filter((r) => inScope(port.idOf(r)))
       .map((r): ItemRow<R> => ({ id: port.idOf(r), label: labelOf(r), record: r, chips: s.chips.get(port.idOf(r)) ?? [], selected: false }));
-    const shown = needle
-      ? scoped.filter((row) => `${row.label}\n${port.searchText?.(row.record) ?? ''}`.toLowerCase().includes(needle))
-      : scoped;
+    // the facets narrow like the text filter (ADR 0005): a selected item they hide is counted as hidden, not dropped
+    const faceted = terms.size ? scoped.filter((row) => matchesFacets(row.id)) : scoped;
+    const shown = needle ? faceted.filter((row) => `${row.label}\n${port.searchText?.(row.record) ?? ''}`.toLowerCase().includes(needle)) : faceted;
     rowsMemo = { key, scoped, shown };
     return rowsMemo;
   };
@@ -497,6 +577,17 @@ export function createViewModel<R extends object = Record<string, unknown>>(
       { id: 'clear-selection', label: 'Clear selection', enabled: n > 0, ...(n > 0 ? {} : { reason: 'nothing is selected' }), shortcut: 'Escape' },
       { id: 'set-scope', label: 'Go to a group', enabled: true },
       { id: 'set-filter', label: 'Filter by text', enabled: true },
+      ...(portFacets().facets.length
+        ? view.layout.kind === 'triage'
+          ? [
+              { id: 'toggle-facet', label: 'Choose a facet value', enabled: false, reason: 'triage takes its own queue' },
+              { id: 'clear-facets', label: 'Clear the facets', enabled: false, reason: 'triage takes its own queue' },
+            ]
+          : [
+              { id: 'toggle-facet', label: 'Choose a facet value', enabled: true },
+              { id: 'clear-facets', label: 'Clear the facets', enabled: terms.size > 0, ...(terms.size > 0 ? {} : { reason: 'no facet value is chosen' }) },
+            ]
+        : []),
       { id: 'tag', label: 'Add a tag', ...needs('tag them') },
       { id: 'untag', label: 'Remove a tag', ...needs('untag them') },
       { id: 'toggle-tag', label: 'Toggle a tag on the selection', ...needs('tag them') },
@@ -569,8 +660,8 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     return result;
   };
   const finish = (r: WriteResult, verb: string, extra: Message[] = []): CommandResult => {
-    dataChanged();
     messages = [...messagesOf(r, verb), ...extra];
+    dataChanged(); // after: what it says about the facets goes after the write's own messages
     const inverse = wrote(r) ? issue(r.inverse) : undefined;
     // the one thing `revert` takes back without being handed an inverse (the app's own history may keep more);
     // a failed Undo leaves it to try again
@@ -627,6 +718,14 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     return knownGroup(g) ? { kind: 'group', group: g } : `there is no group ${JSON.stringify(g)}`;
   };
 
+  /** After the shown items narrowed: a lens that drops what a filter hides drops it from the selection. */
+  const dropHidden = (): void => {
+    if (mode === 'ids' && view.interaction.selectionAcrossFilter === 'drop') {
+      const shown = new Set(base().shown.map((r) => r.id));
+      selectedIds = new Set([...selectedIds].filter((i) => shown.has(i)));
+    }
+  };
+
   const dispatch = (id: string, rawArgs?: Readonly<Record<string, unknown>>): MaybePromise<CommandResult> => {
     const args: Record<string, unknown> = isRecord(rawArgs) ? { ...rawArgs } : {};
     // Object.hasOwn on the copy: a prototype's `group` does not count (a spread copies own keys only)
@@ -653,13 +752,34 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         selectedIds = new Set(); // a new scope is a new list: nothing carries over
         return done();
       }
+      case 'toggle-facet': {
+        const space = own(args, 'space');
+        const value = own(args, 'value');
+        const f = typeof space === 'string' ? portFacets().byId.get(space) : undefined;
+        if (!f) return refuse(typeof space === 'string' ? `there is no facet ${JSON.stringify(space)}` : 'say which facet (space) and value');
+        if (typeof value !== 'string' || !f.values.some((v) => v.id === value)) return refuse(`${JSON.stringify(value)} is not a value of ${f.label ?? f.space}`);
+        const next = new Map([...terms].map(([k, v]) => [k, new Set(v)]));
+        const chosen = next.get(f.space) ?? new Set<string>();
+        if (chosen.has(value)) chosen.delete(value);
+        else chosen.add(value);
+        if (chosen.size) next.set(f.space, chosen);
+        else next.delete(f.space);
+        terms = next;
+        dropHidden();
+        return done();
+      }
+      case 'clear-facets': {
+        const space = own(args, 'space');
+        if (typeof space === 'string') {
+          terms = new Map([...terms].filter(([k]) => k !== space));
+        } else terms = new Map();
+        dropHidden();
+        return done();
+      }
       case 'set-filter': {
         const text = own(args, 'text');
         filterText = typeof text === 'string' ? text : '';
-        if (mode === 'ids' && view.interaction.selectionAcrossFilter === 'drop') {
-          const shown = new Set(base().shown.map((r) => r.id));
-          selectedIds = new Set([...selectedIds].filter((i) => shown.has(i)));
-        }
+        dropHidden();
         return done();
       }
       case 'select': {
@@ -916,9 +1036,37 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     ];
   };
 
+  let panelsMemo: { key: string; panels: FacetPanel[] } | undefined;
+  const facets = (): FacetPanel[] => {
+    const { facets: list } = portFacets();
+    if (list.length === 0 || view.layout.kind === 'triage') return [];
+    const key = `${epoch}|${JSON.stringify(scope)}|${JSON.stringify(termsObject())}|${filterText}`;
+    if (panelsMemo?.key === key) return panelsMemo.panels;
+    panelsMemo = { key, panels: computePanels(list) };
+    return panelsMemo.panels;
+  };
+  const computePanels = (list: readonly PortFacet[]): FacetPanel[] => {
+    const s = snapshot();
+    const needle = filterText.trim().toLowerCase();
+    // the items the scope and the text filter keep; each panel's counts then leave out its own choice
+    const kept = s.records.filter((r) => inScope(port.idOf(r)) && (!needle || `${labelOf(r)}\n${port.searchText?.(r) ?? ''}`.toLowerCase().includes(needle))).map((r) => port.idOf(r));
+    return list.map((f): FacetPanel => {
+      const chosen = terms.get(f.space) ?? new Set<string>();
+      const counts = new Map<string, number>();
+      for (const id of kept) if (matchesFacets(id, f.space)) for (const v of new Set(f.of(id))) counts.set(v, (counts.get(v) ?? 0) + 1);
+      return {
+        space: f.space,
+        label: f.label ?? f.space,
+        values: f.values.map((v) => ({ id: v.id, label: v.label ?? v.id, count: counts.get(v.id) ?? 0, selected: chosen.has(v.id) })),
+        active: chosen.size > 0,
+      };
+    });
+  };
+
   return {
     view,
-    state: () => ({ scope, filterText, messages }),
+    state: () => ({ scope, facets: termsObject(), filterText, messages }),
+    facets,
     items: rows,
     scopes,
     selection,
@@ -954,6 +1102,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         viewConfig: view,
         ...(filterText ? { filter: { text: filterText } } : {}),
         ...(scopePart ? { scope: scopePart } : {}),
+        ...(terms.size ? { facets: termsObject() } : {}),
       });
     },
     toShareableView(name) {
@@ -970,6 +1119,27 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         scope = { kind: 'all' };
         info.push({ kind: 'info', text: `the group ${JSON.stringify(g)} of this view no longer exists: showing everything` });
       }
+      // the facets' choices: a space or a value this data no longer has is dropped, and said
+      const { byId } = portFacets();
+      const nextTerms = new Map<string, Set<string>>();
+      const gone: string[] = [];
+      const omitted: string[] = [];
+      for (const [space, values] of Object.entries(isRecord(saved.facets) ? saved.facets : {})) {
+        const fc = byId.get(space);
+        if (!fc) {
+          if (port.facets?.().some((x) => x.space === space)) omitted.push(JSON.stringify(space));
+          else gone.push(`the facet ${JSON.stringify(space)}`);
+          continue;
+        }
+        if (!Array.isArray(values)) continue;
+        const known = new Set(fc.values.map((v) => v.id));
+        const keep = values.filter((v) => known.has(v));
+        for (const v of values) if (!known.has(v)) gone.push(`${JSON.stringify(v)} of ${fc.label ?? space}`);
+        if (keep.length) nextTerms.set(space, new Set(keep));
+      }
+      terms = nextTerms;
+      if (gone.length) info.push({ kind: 'info', text: `no longer in the data, so not applied: ${gone.join(', ')}` });
+      if (omitted.length) info.push({ kind: 'info', text: `not a facet of this lens, so not applied: ${omitted.join(', ')}` });
       const f = saved.filter;
       filterText = isRecord(f) && typeof f.text === 'string' ? f.text : '';
       const unapplied = [saved.sort ? 'sort' : '', saved.group ? 'group' : '', JSON.stringify(saved.viewConfig) !== JSON.stringify(view) ? 'the lens (viewConfig)' : ''].filter(Boolean);

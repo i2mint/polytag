@@ -118,6 +118,8 @@ The view menu is `polytag/views`: `availableViews(defaultViewMenu(), capabilitie
 
 Draw one with `app.mount(el)` (in memory) or `await app.open(el)` (over the backend): `renderShell` composes a filter box, a navigator over the scopes (All, Unfiled, each group, with counts), the layout (table, list, cards, board with move-to-column, timeline, one-at-a-time triage; the calendar is a month or week grid of days, with the items known only to the month or year in a strip above it) and an inspector with the tag buttons (`aria-pressed` mixed for some of the selection) and a new-tag box. Everything a user does is a **command** (`model.commands()`, `model.dispatch(id, args)`), with a reason when it is disabled; undo takes back the last change. To draw it yourself, run `createViewModel(port, lens)` and render `model.items()`, or use `renderLayout` / `renderShell` / `renderTimeline` directly. The 12-point contract every view meets is one parametrised test (`tests/contract/view-contract.ts`).
 
+When the data has several group spaces (a document's `tags`, `source` and `kind`, read with the `tags-array` grammar's `spaces` param), the `faceted` view draws one panel per space: toggle buttons with counts, any value within a panel and every panel with a choice, AND-ed with the scope and the text filter. `navigator: { surface: 'facets', spaces: ['kind', 'source'] }` picks the panels and their order. The choices are `toggle-facet { space, value }` and `clear-facets { space? }`, they read back from `model.state().facets`, and they are saved in a saved view and its share link (ADR 0005).
+
 The group projections of zodal-groups remain the way to draw a group space on its own:
 
 | the user says | view | from |
