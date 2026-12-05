@@ -43,6 +43,8 @@ export interface FsLike {
   readFile(path: string, encoding: 'utf8'): Promise<string>;
   writeFile(path: string, data: string, encoding: 'utf8'): Promise<void>;
   rename(from: string, to: string): Promise<void>;
+  /** Optional: removes the temp file of a write that failed (`fs.promises` has it). */
+  unlink?(path: string): Promise<void>;
 }
 
 /** What a backend may use of the world it runs in. */
@@ -154,7 +156,7 @@ const fsOptions = z.strictObject({
 });
 const fsBackend: BackendDescriptor<z.infer<typeof fsOptions>> = {
   name: 'fs',
-  label: 'A file (Node; one JSON document)',
+  label: 'A file (Node; one JSON document; changes made between saves are detected, concurrent writers are not)',
   runtimes: ['node'],
   fields: [{ name: 'path', label: 'File path', type: 'string', required: true }],
   supports: (env) => env.fs !== undefined,
@@ -189,12 +191,16 @@ const fsBackend: BackendDescriptor<z.infer<typeof fsOptions>> = {
         if (known !== undefined && (await read()) !== known) {
           throw new BackendConflictError(`the file ${JSON.stringify(path)} changed elsewhere since it was read: load it again before saving`);
         }
-        // write beside, then rename: a crash leaves the old document, never half of the new one
+        // Write beside, then rename: a process that dies mid-write leaves the old document, not half
+        // of the new one (nothing is fsync'd, so power loss is not covered). The rename replaces the
+        // file: a symlink at `path` is replaced by a regular file, and its mode is the default's.
+        // The path is the caller's: pass only a trusted one.
         const temp = `${path}.${uniqueSuffix()}-${++counter}.tmp`;
         try {
           await fs.writeFile(temp, text, 'utf8');
           await fs.rename(temp, path);
         } catch (error) {
+          await fs.unlink?.(temp).catch(() => {}); // best effort: no stray temp file
           throw new Error(`fs backend: cannot write ${JSON.stringify(path)}: ${error instanceof Error ? error.message : String(error)}`);
         }
         known = text;

@@ -135,6 +135,13 @@ describe('the fs backend', () => {
     expect([...fs.files.keys()]).toEqual(['/d.json']); // no temp file left behind
     fs.files.set('/d.json', '{broken');
     await expect(store.load()).rejects.toThrow(/not JSON/);
+    const broken = { ...fs, rename: async () => { throw new Error('EXDEV'); }, unlink: async (p: string) => void fs.files.delete(p) };
+    const s2 = await createBackend(catalog, 'fs', { path: '/d.json' }, { fs: broken });
+    fs.files.set('/d.json', '{"ok":1}');
+    await s2.load();
+    await expect(s2.save({ a: 2 })).rejects.toThrow(/EXDEV/);
+    expect([...fs.files.keys()]).toEqual(['/d.json']); // the temp file of the failed write is gone
+    expect(fs.files.get('/d.json')).toBe('{"ok":1}'); // and the old document is intact
     const failing = { ...fs, readFile: async () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); } };
     await expect((await createBackend(catalog, 'fs', { path: '/d.json' }, { fs: failing })).load()).rejects.toThrow(/EACCES/);
   });
