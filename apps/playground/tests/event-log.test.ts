@@ -3,7 +3,7 @@ import { createEventLog, logged, whereOf } from '../src/event-log.js';
 
 describe('the backend event log', () => {
   it('records reads, writes and requests, never content, query or headers', async () => {
-    const log = createEventLog(() => 1000) as ReturnType<typeof createEventLog> & { add: (a: string, b: string, c: string) => void };
+    const log = createEventLog(() => 1000);
     const mem = new Map<string, string>();
     const env = logged({
       storage: { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => void mem.set(k, v) },
@@ -24,7 +24,7 @@ describe('the backend event log', () => {
   });
 
   it('keeps the latest 100, can be cleared, and tells listeners', () => {
-    const log = createEventLog() as ReturnType<typeof createEventLog> & { add: (a: string, b: string, c: string) => void };
+    const log = createEventLog();
     let n = 0;
     log.onChange(() => n++);
     for (let i = 0; i < 130; i++) log.add('read', `k${i}`, 'ok');

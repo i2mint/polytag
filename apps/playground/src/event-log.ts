@@ -19,8 +19,13 @@ export interface LogEvent {
 export interface EventLog {
   readonly events: readonly LogEvent[];
   clear(): void;
-  /** Called after each event is added. */
+  /** Called after each event is added or the log cleared. */
   onChange(listener: () => void): void;
+}
+
+/** The log as the wrapper sees it: it can add. */
+export interface WritableEventLog extends EventLog {
+  add(op: string, target: string, result: string): void;
 }
 
 const MAX_EVENTS = 100;
@@ -36,21 +41,24 @@ export function whereOf(url: string): string {
   }
 }
 
-export function createEventLog(now: () => number = Date.now): EventLog {
+export function createEventLog(now: () => number = Date.now): WritableEventLog {
   const events: LogEvent[] = [];
   const listeners: (() => void)[] = [];
-  return Object.assign(
-    {
-      events,
-      clear: () => { events.length = 0; listeners.forEach((l) => l()); },
-      onChange: (l: () => void) => { listeners.push(l); },
+  const changed = (): void => listeners.forEach((l) => l());
+  return {
+    events,
+    clear: () => { events.length = 0; changed(); },
+    onChange: (l) => { listeners.push(l); },
+    add(op, target, result) {
+      events.push({ at: now(), op, target: target.slice(0, SHORT), result: result.slice(0, SHORT) });
+      if (events.length > MAX_EVENTS) events.shift();
+      changed();
     },
-    { add(op: string, target: string, result: string) { events.push({ at: now(), op, target: target.slice(0, SHORT), result: result.slice(0, SHORT) }); if (events.length > MAX_EVENTS) events.shift(); listeners.forEach((l) => l()); } },
-  ) as EventLog & { add(op: string, target: string, result: string): void };
+  };
 }
 
 /** `env` with its storage and fetch reporting to `log`. What the backends do is unchanged. */
-export function logged(env: BackendEnv, log: EventLog & { add(op: string, target: string, result: string): void }): BackendEnv {
+export function logged(env: BackendEnv, log: WritableEventLog): BackendEnv {
   const storage: StorageLike | undefined = env.storage && {
     getItem: (k) => { const v = env.storage!.getItem(k); log.add('read', k, v === null ? 'nothing stored' : 'ok'); return v; },
     setItem: (k, v) => { try { env.storage!.setItem(k, v); log.add('write', k, 'ok'); } catch (e) { log.add('write', k, e instanceof Error ? e.message : 'failed'); throw e; } },
