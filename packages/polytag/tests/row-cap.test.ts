@@ -55,3 +55,47 @@ it('the default page is 500 rows', () => {
   renderLayout(el, model);
   expect(rowCount(el)).toBe(500);
 });
+
+describe('the cap, reviewed', () => {
+  it('a maxRows that is not a number falls back to the default; 0 and negatives to one row', () => {
+    for (const bad of [Number.NaN, undefined]) {
+      const { el } = mount(600, 'list', bad as number);
+      expect(rowCount(el)).toBe(500);
+    }
+    expect(rowCount(mount(5, 'list', 0).el)).toBe(1);
+    expect(rowCount(mount(5, 'list', -3).el)).toBe(1);
+    expect(rowCount(mount(600, 'list', Infinity).el)).toBe(600);
+  });
+
+  it('after Show more the tab stop is on the row that has the focus', () => {
+    const { el } = mount(25, 'table', 10);
+    el.querySelector<HTMLButtonElement>('button[data-show-more]')!.click();
+    const boxes = [...el.querySelectorAll<HTMLInputElement>('input[data-row-select]')];
+    expect(boxes.filter((b) => b.tabIndex === 0)).toEqual([document.activeElement]);
+  });
+
+  it('another filter starts from a page again; the "Showing" line is announced', () => {
+    const { el, model } = mount(25, 'list', 10);
+    el.querySelector<HTMLButtonElement>('button[data-show-more]')!.click();
+    expect(rowCount(el)).toBe(20);
+    expect(el.querySelector('[data-rows-shown]')!.getAttribute('role')).toBe('status');
+    (document.activeElement as HTMLElement).blur();
+    model.dispatch('set-filter', { text: 'Item 1' }); // Item 1, 10..19: 11 rows
+    model.dispatch('set-filter', { text: '' });
+    expect(rowCount(el)).toBe(10);
+  });
+
+  it('the row the user is on stays drawn when it would fall past the cap', () => {
+    const { el, model } = mount(25, 'list', 10);
+    const last = [...el.querySelectorAll<HTMLInputElement>('input[data-row-select]')].at(-1)!;
+    last.focus();
+    model.dispatch('create-item', { title: 'x' });
+    expect(el.querySelector(`[data-id="${last.getAttribute('data-row-select')}"]`)).not.toBeNull();
+  });
+
+  it('the header selects every item in scope, drawn or not', () => {
+    const { el, model } = mount(25, 'list', 10);
+    (el.querySelector('input[data-select-header]') as HTMLElement).click();
+    expect(model.selection().count).toBe(25);
+  });
+});
