@@ -106,6 +106,16 @@ describe.each(media().map((m) => m.name))('conformance: %s', (name) => {
     await first.save({ v: 3 }); // having read again it may write
   });
 
+  it.runIf(shared)('two writers that both saw nothing: the second create is refused', async () => {
+    const first = await open();
+    const second = await open();
+    await first.load();
+    await second.load();
+    await first.save({ v: 1 });
+    await expect(second.save({ v: 2 })).rejects.toBeInstanceOf(BackendConflictError);
+    expect(await (await open()).load()).toEqual({ v: 1 });
+  });
+
   it('the view over the backend files an item, and the next open of the same data sees it', async () => {
     const make = () => polytag({ data: { text: CSV }, backend: { name, options: m.options } });
     const sharedEnv = env();

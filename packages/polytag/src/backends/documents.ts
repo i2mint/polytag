@@ -269,6 +269,8 @@ const httpBackend: BackendDescriptor<z.infer<typeof httpOptions>> = {
     const secrets = [options.url, parsed.search, ...Object.values(options.headers ?? {})].filter((x) => x.length > 2).sort((a, b) => b.length - a.length);
     const scrub = (text: string): string => secrets.reduce((t, x) => t.split(x).join('[redacted]'), text);
     let etag: string | undefined;
+    // A server must allow the `If-Match` and `If-None-Match` request headers (CORS) and, for the ETag to be
+    // read from a page, expose `ETag`; one that rejects an unknown precondition (501, 400) refuses the first save.
     let absent = false; // the last GET said 404: a PUT must create, not replace what someone made since
     /** One request, the body read inside the same time limit. */
     const request = async (method: string, body?: string): Promise<{ reply: FetchReply; text?: string }> => {

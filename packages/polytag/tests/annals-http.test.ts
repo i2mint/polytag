@@ -64,12 +64,13 @@ describe('annals over the http backend, in the faceted view', () => {
     expect(names('kind')).toEqual(['note', 'report']);
   });
 
-  it('opens over the endpoint with the facet panel and counts, files a document, and the next open sees it', async () => {
+  it('opens over the endpoint with the tags facet and its counts (source and kind are not panels yet: #56), files a document, and the next open sees it', async () => {
     const seed = await annalsSeed();
     const server = endpoint();
     const first = await (await make(seed)).open(el(), { env: { fetch: server.fetch }, space: 'tags' });
     const panel = document.querySelector('[data-surface="facets"]')!;
-    expect(panel.textContent).toMatch(/review/);
+    expect(panel.textContent).toContain('review (2)');
+    expect(panel.textContent).toContain('Unfiled (1)'); // d3: nothing filed yet, the triage view's list
     first.model.dispatch('select', { ids: ['d3'] });
     first.model.dispatch('toggle-tag', { group: 'review' });
     await first.flush();

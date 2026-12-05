@@ -80,6 +80,8 @@ describe('the default backends: a document store each', () => {
     expect((calls[1]!.init.headers as Record<string, string>)['If-None-Match']).toBe('*'); // it was not there: create, never replace what someone made since
     status = 200;
     expect(await store.load()).toEqual({ x: 1 });
+    await store.save({ x: 2 });
+    expect((calls.at(-1)!.init.headers as Record<string, string>)['If-None-Match']).toBeUndefined(); // it exists now: no create precondition
     body = '<html>';
     await expect(store.load()).rejects.toThrow(/not JSON/);
     status = 500;
