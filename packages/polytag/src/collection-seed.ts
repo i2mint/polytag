@@ -1,5 +1,5 @@
 /**
- * The seam to a tagged collection (zodal-groups' `@zodal/groups-collection`, which `app.tagged()` builds, and
+ * The seam to a tagged collection (zodal-groups' `@zodal/groups-collection`, which `tagged(app)` of `polytag/tagged` builds, and
  * polytag's facade, i2mint/polytag#4): a read becomes item **records** plus one or more named
  * group **spaces** over them (ADR 0001 seam 2, `spaces`), and back.
  *

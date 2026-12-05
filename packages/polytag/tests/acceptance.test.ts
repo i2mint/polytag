@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { polytag, readText, roundTrip, toCollectionSeed } from '../src/index.js';
+import { tagged } from '../src/tagged.js';
 
 // ---- annals: docs/<id>/meta.json (tags) and groups/<gid>.json (an ordered docs list) ----
 
@@ -61,17 +62,17 @@ describe('annals (#7): plain files, no index, two spaces over the same documents
       data: { seed: { records: seed.records, spaces: { tags: seed.spaces.tags!, groups: groups.space } } },
       spaces: { tags: { profile: 'flatTags' }, groups: { profile: 'polyhierarchy', ordered: true } },
     });
-    const tc = await app.tagged({ embedded: { tags: 'tags' } });
+    const tc = await tagged(app, { embedded: { tags: 'tags' } });
     await tc.load();
     const tagsOf = (id: string) => [...tc.space('tags').edges.values()].filter((e) => e.child === id).map((e) => String(e.parent)).sort();
     const field = async (id: string) => ((await tc.provider.getOne(id)) as { tags: string[] }).tags.slice().sort();
     const members = (g: string) => [...tc.space('groups').edges.values()].filter((e) => e.parent === g).sort((a, b) => (a.order! < b.order! ? -1 : 1)).map((e) => String(e.child));
 
     // tag after publish, then undo it
-    const tagged = await tc.tag(['d3'], 'urgent', { space: 'tags' });
-    expect(tagged.ok).toBe(true);
+    const done = await tc.tag(['d3'], 'urgent', { space: 'tags' });
+    expect(done.ok).toBe(true);
     expect(tagsOf('d3')).toEqual(['urgent']);
-    await tc.revert(tagged.inverse);
+    await tc.revert(done.inverse);
     expect(tagsOf('d3')).toEqual([]);
     // untag
     expect((await tc.untag(['d1'], 'rust', { space: 'tags' })).ok).toBe(true);
@@ -148,10 +149,10 @@ describe('citeget (#8): one pool, many topics and source documents', () => {
     const read = await readText(ANNALS_META, { filename: 'meta.json', format: 'json', grammar: 'tags-array' });
     const seed = toCollectionSeed(read, { primary: 'tags' });
     const app = await polytag({ data: { seed }, spaces: { tags: { profile: 'flatTags', ordered: true } } });
-    await expect(app.tagged({ embedded: { tags: 'tags' } })).rejects.toThrow(/ordered/);
+    await expect(tagged(app, { embedded: { tags: 'tags' } })).rejects.toThrow(/ordered/);
     const related = { ...seed, spaces: { tags: { ...seed.spaces.tags!, edges: [...seed.spaces.tags!.edges, { id: 'r', parent: 'review', child: 'd3', kind: 'related' }] } } };
     const app2 = await polytag({ data: { seed: related } });
-    await expect(app2.tagged({ embedded: { tags: 'tags' } })).rejects.toThrow(/related/);
+    await expect(tagged(app2, { embedded: { tags: 'tags' } })).rejects.toThrow(/related/);
   });
 
   it('tag across runs, and smart groups ("missed", "this year") that follow the records, through zodal-groups', async () => {
@@ -165,7 +166,7 @@ describe('citeget (#8): one pool, many topics and source documents', () => {
       data: { seed: toCollectionSeed(read, { primary: 'topics' }) },
       spaces: { topics: { profile: 'polyhierarchy' }, sources: { profile: 'filesystem' } },
     });
-    const tc = await app.tagged();
+    const tc = await tagged(app);
     await tc.load();
     // one tag on references that came from different reports
     expect((await tc.tag(['smith2019', 'lee2021'], 'to-read', { space: 'topics' })).ok).toBe(true);
@@ -183,7 +184,7 @@ describe('citeget (#8): one pool, many topics and source documents', () => {
   it.todo("merge duplicates' memberships by ContentRef.hash: needs an item-level merge upstream (i2mint/zodal-groups#73); the sidecar grammar and an fs backend (codec phase 2, backend catalog #2) for the files themselves");
 });
 
-describe('app.tagged(): what an embedded space keeps besides memberships', () => {
+describe('tagged(app): what an embedded space keeps besides memberships', () => {
   it('group labels, family rules and group-to-group edges survive as its vocabulary', async () => {
     const seed = {
       records: [{ id: 'a' }, { id: 'b' }],
@@ -199,7 +200,7 @@ describe('app.tagged(): what an embedded space keeps besides memberships', () =>
       },
     };
     const app = await polytag({ data: { seed }, spaces: { tags: { profile: 'nestedTags' } } });
-    const tc = await app.tagged({ embedded: { tags: 'tags' } });
+    const tc = await tagged(app, { embedded: { tags: 'tags' } });
     await tc.load();
     const space = tc.space('tags');
     expect(space.nodes.get('rust' as never)?.label).toBe('Rust');

@@ -4,7 +4,7 @@
  * exports map points at exists. Runs after `build` (turbo: test dependsOn build).
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -32,6 +32,7 @@ const EXPECTED: Record<string, string[]> = {
     'isPlainObject', 'isTable', 'json', 'jsonc', 'locate', 'slashComments', 'stripValues', 'toml',
     'tomlComments', 'tryDecode', 'tsv', 'yaml', 'yamlComments',
   ],
+  './tagged': ['tagged'],
   './backends': ['BackendConflictError', 'createBackend', 'createBackendCatalog', 'defaultBackends', 'listBackends'],
   './views': [
     'DEFAULT_INTERACTION', 'DEFAULT_VIEWS', 'FamilyRefSchema', 'FieldsConfigSchema', 'GAP_MESSAGES',
@@ -76,5 +77,14 @@ describe('package exports', () => {
     for (const mode of ['import', 'require'] as const) {
       expect(exportedNames(specifier, mode).sort()).toEqual([...EXPECTED[subpath]!].sort());
     }
+  });
+});
+
+describe('the root entry stays free of the optional peers', () => {
+  it('no built root file (or its shared chunks) imports @zodal/groups-collection or @zodal/store', () => {
+    const dist = join(pkgDir, 'dist');
+    const files = readdirSync(dist).filter((f) => /\.(js|cjs|d\.ts|d\.cts)$/.test(f) && !f.startsWith('tagged.'));
+    const importing = files.filter((f) => /(from|import|require\()\s*\(?['"]@zodal\/(groups-collection|store)['"]/.test(readFileSync(join(dist, f), 'utf8')));
+    expect(importing).toEqual([]);
   });
 });

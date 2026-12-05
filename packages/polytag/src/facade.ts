@@ -30,7 +30,6 @@
  * booleans are kept.
  */
 
-import type { TaggedCollection } from '@zodal/groups-collection';
 import { PROFILES, createGroupSpace, inferProfile, resolveProfile, type Edge, type Node } from '@zodal/groups-core';
 import { createBackend, defaultBackends, type BackendDescriptor, type BackendEnv } from './backends/index.js';
 import type { Registry } from './internal/registry.js';
@@ -38,7 +37,6 @@ import { capabilitiesOf } from './capabilities.js';
 import { collectionPortOf, type SeedPort } from './seed-port.js';
 import { type CollectionSeed, toCollectionSeed } from './collection-seed.js';
 import type { Diagnostic } from './grammar.js';
-import { taggedOf, type TaggedOptions } from './tagged.js';
 import { readText, type ReadOptions } from './io.js';
 import { featuresOf } from './model/features.js';
 import type { SnapshotNode, SpaceSnapshot } from './model/snapshot.js';
@@ -79,7 +77,7 @@ export interface PolytagData extends Pick<ReadOptions, 'formats' | 'grammars' | 
 export interface SpaceConfig {
   /** A profile name, or `auto` (suggested from the space). */
   readonly profile?: SpaceProfile | 'auto';
-  /** The memberships have an order (a group's documents in a sequence). Needed to reorder within a group in `app.tagged()`. */
+  /** The memberships have an order (a group's documents in a sequence). Needed to reorder within a group in `tagged(app)` (`polytag/tagged`). */
   readonly ordered?: boolean;
 }
 
@@ -150,8 +148,6 @@ export interface PolytagApp {
   mount(el: Element, options?: { readonly space?: string }): MountedApp;
   /** Like `mount`, over the data the configured backend holds (the app's own when it holds none), saving what is done there. */
   open(el: Element, options?: OpenOptions): Promise<OpenedApp>;
-  /** The app's data as `@zodal/groups-collection`'s tagged collection: tag, untag, rename, merge, reorder, remove, delete, undo, and `commands`, from zodal-groups (optional peers `@zodal/groups-collection` and `@zodal/store`). */
-  tagged(options?: TaggedOptions): Promise<TaggedCollection<Record<string, unknown>>>;
   /** The code that reproduces this app: secrets as `process.env` references, never values. */
   toCode(): string;
 }
@@ -451,7 +447,6 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         },
       };
     },
-    tagged: (taggedOptions) => taggedOf({ collection, spaces }, taggedOptions),
     toCode: () => exportCode({ data, format, grammar, params, spaces, backend: config.backend, view, viewId }),
   };
 }

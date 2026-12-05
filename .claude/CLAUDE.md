@@ -16,6 +16,7 @@
 | `packages/polytag/src/index.ts` | root entry, **tag-aware**: grammars, membership modes (embedded / `GroupStore`), the facade (may import `@zodal/groups-*`) |
 | `packages/polytag/src/{model,grammars}/`, `src/{loss,grammar,detect,io,import-plan,scope,collection-seed}.ts` | data in (#1): the snapshot model and features; capabilities, `reduce` and value limits; the grammar contract (`defineGrammar`, whose `plan` is the one place a write's losses are decided); the eight v1 grammars; two-stage detection; `readText`/`writeText`/`roundTrip`; import plan; export scope |
 | `packages/polytag/src/{formats,backends,views}/` | subpaths `polytag/formats`, `/backends`, `/views`, **tag-agnostic** |
+| `packages/polytag/src/tagged.ts` | subpath `polytag/tagged`, **tag-aware**: `tagged(app)`, the only module importing `@zodal/groups-collection` and `@zodal/store` (the root and its `.d.ts` must not) |
 | `packages/polytag/src/internal/` | shared tag-agnostic helpers (a registry keyed by a caller-supplied selector) |
 | `packages/polytag/tests/` | vitest; `roundtrip.test.ts` is **the round-trip gate** (every grammar × format × RD/P/K must equal what the loss report predicts), `fuzz.test.ts` its seeded property-test twin, `review.test.ts` and `verify.test.ts` the PR #16 review and verification regressions; `exports.test.ts` loads every built subpath under import and require, `types-resolution.test.ts` resolves its types under node10 / node16 / bundler |
 | `apps/playground` | private Vite + TS app (vanilla), not published |
