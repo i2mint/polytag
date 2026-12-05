@@ -39,6 +39,7 @@ const httpMedium = () => {
   const reply = (status: number, text = '') => ({ status, ok: status < 300, text: async () => text, headers: { get: (n: string) => (n.toLowerCase() === 'etag' ? `"${version}"` : null) } });
   return async (_url: string, init: { method: string; body?: string; headers?: Record<string, string> }) => {
     if (init.method === 'GET') return body === undefined ? reply(404) : reply(200, body);
+    if (init.headers?.['If-None-Match'] === '*' && body !== undefined) return reply(412);
     if (init.headers?.['If-Match'] !== undefined && init.headers['If-Match'] !== `"${version}"`) return reply(412);
     body = init.body;
     version++;
@@ -103,6 +104,16 @@ describe.each(media().map((m) => m.name))('conformance: %s', (name) => {
     expect(await (await open()).load()).toEqual({ v: 2 });
     await first.load();
     await first.save({ v: 3 }); // having read again it may write
+  });
+
+  it.runIf(shared)('two writers that both saw nothing: the second create is refused', async () => {
+    const first = await open();
+    const second = await open();
+    await first.load();
+    await second.load();
+    await first.save({ v: 1 });
+    await expect(second.save({ v: 2 })).rejects.toBeInstanceOf(BackendConflictError);
+    expect(await (await open()).load()).toEqual({ v: 1 });
   });
 
   it('the view over the backend files an item, and the next open of the same data sees it', async () => {
