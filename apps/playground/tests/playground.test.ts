@@ -153,7 +153,7 @@ describe('playground', () => {
     app.destroy();
   });
 
-  it('the share link carries the choices, not the pasted data and never a credential; opening it restores them', async () => {
+  it('the share link carries the choices, not the pasted data and no backend option; opening it restores them', async () => {
     const { root, app } = await mount();
     const sel = root.querySelector<HTMLSelectElement>('#backend-name')!;
     sel.value = 'http';
@@ -165,26 +165,37 @@ describe('playground', () => {
     await settle();
     await app.ready();
     const link = root.querySelector<HTMLInputElement>('#share-link')!.value;
-    expect(root.querySelector('#h-share')).not.toBeNull();
     expect(link).toContain('#ptpg=');
-    expect(decodeURIComponent(link)).not.toContain('secret-place'); // url is a secret field
-    expect(root.textContent).toMatch(/Credentials you typed are not in the link/);
+    expect(decodeURIComponent(link)).not.toContain('secret-place');
+    expect(root.querySelector('#h-share')!.parentElement!.textContent).toMatch(/Backend options you typed .* are not in the link/);
     app.destroy();
     const typed = await mount('[{"id":"private-thing","tags":["t"]}]');
     expect(typed.root.querySelector<HTMLInputElement>('#share-link')!.value).not.toContain('private-thing');
-    expect(typed.root.querySelector('#h-share ~ p, #h-share + p')!.textContent).toMatch(/not your data/);
+    expect(typed.root.querySelector('#h-share ~ p')!.textContent).toMatch(/not your data/);
     typed.app.destroy();
-    const opened = await mount(undefined, `https://example.org/p/#ptpg=${new URL(link).hash.split('ptpg=')[1]}`);
-    expect(opened.root.querySelector<HTMLSelectElement>('#backend-name')!.value).toBe('http');
+    // a link names a view and an export shape: those are restored; the backend it names is not opened for the person
+    const { shareLink } = await import('../src/share.js');
+    const made = shareLink({ sample: 'members-yaml', view: 'faceted', exportFormat: 'yaml', backend: 'localStorage' }, 'https://example.org/p/').url;
+    const opened = await mount(undefined, made);
+    expect(opened.root.querySelector<HTMLSelectElement>('#export-format')!.value).toBe('yaml');
+    expect(opened.root.querySelector('.menu [aria-pressed="true"]')!.textContent).toMatch(/Faceted/);
+    expect(opened.root.querySelector<HTMLSelectElement>('#backend-name')!.value).toBe('inMemory');
+    expect(opened.root.querySelector('.status')!.textContent).toMatch(/Not used from the link: backend "localStorage" \(a link never opens stored data/);
     opened.app.destroy();
   });
 
-  it('a link naming what this playground does not have says so and opens on the defaults', async () => {
+  it('a link that names what this data cannot use never locks the page: the default view and export come back, with a note', async () => {
     const { shareLink } = await import('../src/share.js');
-    const url = shareLink({ sample: 'no-such-sample', backend: 'no-such-backend', format: 'no-such-format' }, 'https://example.org/p/').url;
+    const url = shareLink({ sample: 'no-such-sample', format: 'no-such-format', view: 'board', exportFormat: 'csv', exportGrammar: 'nested' }, 'https://example.org/p/').url;
     const { root, app } = await mount(undefined, url);
-    expect(root.querySelector('.status')!.textContent).toMatch(/could not use: sample no-such-sample, format no-such-format, backend no-such-backend/);
-    expect(root.querySelector<HTMLSelectElement>('#backend-name')!.value).toBe('inMemory');
+    const status = root.querySelector('.status')!.textContent!;
+    expect(status).toMatch(/Read as json/);
+    expect(status).toMatch(/The view "board" is not available for this data; showing the default/);
+    expect(status).toMatch(/Not used from the link: sample "no-such-sample"; format "no-such-format"/);
+    expect(root.querySelector('.menu')).not.toBeNull();
+    expect(root.querySelector('#h-export')).not.toBeNull();
+    expect(root.querySelector('.live')!.children.length).toBeGreaterThan(0);
+    expect(root.querySelector<HTMLSelectElement>('#export-grammar')!.value).toBe('best'); // csv cannot hold 'nested': not kept
     app.destroy();
   });
 });

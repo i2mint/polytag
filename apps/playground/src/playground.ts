@@ -55,6 +55,9 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, 
 /** Replace an element's children, skipping the nulls of conditional parts. */
 const fill = (el: Element, ...children: Child[]): void => el.replaceChildren(...(children.filter(Boolean) as (Node | string)[]));
 
+/** Text from outside (a link) as it may appear on the page: short, on one line. */
+const shown = (x: string): string => JSON.stringify(x.length > 40 ? `${x.slice(0, 40)}…` : x);
+
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** Run `fn`, marking `button` pending (and ignoring repeats) until it settles: the acknowledgement is at once, on the button. */
@@ -260,6 +263,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   // ---- 6. export ----------------------------------------------------------------------------
   async function drawExport(read: ReadResult): Promise<void> {
     const choices = exportChoices(read.space, { format: state.exportFormat });
+    if (state.exportGrammar !== 'best' && !choices.some((c) => c.grammar === state.exportGrammar)) state.exportGrammar = 'best'; // a choice this data cannot be written in (a stale or foreign one) is not kept
     const chosen = state.exportGrammar === 'best' ? choices[0]?.grammar : state.exportGrammar;
     const out = chosen ? await writeText(read.space, { format: state.exportFormat, grammar: chosen }) : undefined;
     const summary = (c: (typeof choices)[number]): string => (c.loss.lossless ? 'lossless' : `loses ${c.loss.losses.filter((l) => l.severity !== 'encode').reduce((n, l) => n + l.count, 0)}`);
@@ -297,29 +301,31 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   const here = (): string => options.url ?? (typeof location === 'undefined' ? 'https://example.invalid/' : location.href);
   /** What a link would carry: the choices, no pasted data, no secret option. */
   function sharedNow(): SharedConfig {
-    const fields = catalog.get(state.backend)?.fields ?? [];
-    const open = Object.fromEntries(fields.filter((f) => !f.secret && state.backendOptions[f.name] !== undefined).map((f) => [f.name, state.backendOptions[f.name]]));
     return {
       ...(state.sample ? { sample: state.sample } : {}),
       ...(state.format !== 'auto' ? { format: state.format } : {}),
       ...(state.grammar !== 'auto' ? { grammar: state.grammar } : {}),
       backend: state.backend,
-      ...(Object.keys(open).length ? { backendOptions: open as SharedConfig['backendOptions'] & object } : {}),
       ...(state.view !== 'auto' ? { view: state.view } : {}),
       exportFormat: state.exportFormat,
       exportGrammar: state.exportGrammar,
     };
   }
   function drawShare(): void {
-    const link = shareLink(sharedNow(), here());
-    const secrets = (catalog.get(state.backend)?.fields ?? []).some((f) => f.secret && state.backendOptions[f.name] !== undefined);
+    let link;
+    try {
+      link = shareLink(sharedNow(), here());
+    } catch (e) {
+      return fill(shareBox, heading('h-share', '8. Share this setup'), h('p', { class: 'note' }, `No link for this setup: ${message(e)}`));
+    }
+    const typed = Object.keys(state.backendOptions).length > 0;
     const box = h('input', { type: 'text', readonly: true, id: 'share-link', 'aria-label': 'Share link', value: link.url, onfocus: (e: Event) => (e.target as HTMLInputElement).select() });
     const copy = h('button', { type: 'button' }, 'Copy link');
     copy.addEventListener('click', pending(copy, async () => { await navigator.clipboard.writeText(link.url); status.textContent = 'Link copied.'; }, (e) => { status.textContent = `Not copied: ${message(e)}`; }));
     fill(shareBox,
       heading('h-share', '8. Share this setup'),
       h('p', {}, state.sample ? 'The link carries your choices; the sample data comes from the playground itself.' : 'The link carries your choices, not your data: whoever opens it starts from the first sample and picks the same format, backend and view.'),
-      secrets ? h('p', { class: 'note' }, 'Credentials you typed are not in the link.') : null,
+      typed ? h('p', { class: 'note' }, 'Backend options you typed (paths, addresses, credentials) are not in the link.') : null,
       link.tier === 'too-long' ? h('p', { class: 'note', role: 'alert' }, 'This setup is too long for a link.') : h('p', {}, box, ' ', copy),
     );
   }
@@ -327,6 +333,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   // ---- the loop -----------------------------------------------------------------------------
   async function refresh(): Promise<void> {
     const me = ++run;
+    let fell: string | undefined;
     status.textContent = 'Reading…';
     status.setAttribute('aria-busy', 'true');
     try {
@@ -343,7 +350,18 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
         return;
       }
       const backendConfig = { name: state.backend, ...(Object.keys(state.backendOptions).length ? { options: state.backendOptions } : {}) };
-      const app = await polytag({ data: { text: state.text, format: read.format, grammar: read.grammar, ...(read.params ? { params: read.params } : {}) }, backend: backendConfig, ...(state.view !== 'auto' ? { view: state.view } : {}) });
+      const make = (view: string) => polytag({ data: { text: state.text, format: read.format!, grammar: read.grammar!, ...(read.params ? { params: read.params } : {}) }, backend: backendConfig, ...(view !== 'auto' ? { view } : {}) });
+      let app: PolytagApp;
+      try {
+        app = await make(state.view);
+      } catch (e) {
+        if (state.view === 'auto') throw e;
+        // a view this data does not support (kept from another sample, or from a link): back to the default, never stuck
+        const was = state.view;
+        state.view = 'auto';
+        app = await make('auto');
+        fell = `The view ${shown(was)} is not available for this data; showing the default.`;
+      }
       if (me !== run) return;
       drawViews(app);
       drawCode(app);
@@ -353,7 +371,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
       if (state.backend === 'inMemory') fill(importBox);
       else drawImportPlan(app.collection, await store.load().catch(() => undefined), store);
       current = state.backend === 'inMemory' ? app.mount(liveBox) : await app.open(liveBox);
-      status.textContent = `Read as ${read.format} / ${read.grammar}.`;
+      status.textContent = `Read as ${read.format} / ${read.grammar}.${fell ? ` ${fell}` : ''}`;
     } catch (e) {
       if (me === run) status.textContent = `Problem: ${message(e)}`;
     } finally {
@@ -368,37 +386,36 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
 
   // a link may carry a configuration: apply what this playground can use of it, and say what it could not
   const unused: string[] = [];
+  const readLink = (): SharedConfig | null => { try { return readShared(here()); } catch { return null; } };
   try {
     const shared = readShared(here());
     if (shared) {
       const sample = shared.sample === undefined ? undefined : SAMPLES.find((x) => x.id === shared.sample);
-      if (shared.sample !== undefined && !sample) unused.push(`sample ${shared.sample}`);
+      if (shared.sample !== undefined && !sample) unused.push(`sample ${shown(shared.sample)}`);
       if (sample) Object.assign(state, { text: sample.text, filename: sample.filename, sample: sample.id });
       const known = (list: readonly { id: string }[], id: string | undefined, what: string): string | undefined => {
-        if (id === undefined || id === 'auto' || id === 'best' || list.some((x) => x.id === id)) return id;
-        unused.push(`${what} ${id}`);
+        if (id === undefined || id === 'auto' || list.some((x) => x.id === id)) return id;
+        unused.push(`${what} ${shown(id)}`);
         return undefined;
       };
       state.format = known(formats, shared.format, 'format') ?? state.format;
       state.grammar = known(grammars, shared.grammar, 'grammar') ?? state.grammar;
-      state.exportFormat = known(formats, shared.exportFormat, 'export format') ?? state.exportFormat;
+      const exportFormat = shared.exportFormat !== undefined && formats.some((f) => f.id === shared.exportFormat) ? shared.exportFormat : undefined;
+      if (shared.exportFormat !== undefined && !exportFormat) unused.push(`export format ${shown(shared.exportFormat)}`);
+      state.exportFormat = exportFormat ?? state.exportFormat;
+      // an export grammar is checked against what the data can be written in, when it is drawn
       state.exportGrammar = shared.exportGrammar ?? state.exportGrammar;
-      state.view = shared.view ?? state.view;
-      if (shared.backend !== undefined) {
-        const d = backends().find((b) => b.name === shared.backend);
-        if (!d) unused.push(`backend ${shared.backend}`);
-        else {
-          state.backend = d.name;
-          const allowed = new Set(d.fields.filter((f) => !f.secret).map((f) => f.name)); // a link never sets a credential
-          state.backendOptions = Object.fromEntries(Object.entries(shared.backendOptions ?? {}).filter(([k]) => allowed.has(k)));
-        }
-      }
+      state.view = shared.view ?? state.view; // checked against the menu when it is drawn
+      if (shared.backend !== undefined && shared.backend !== state.backend) unused.push(`backend ${shown(shared.backend)} (a link never opens stored data: pick it yourself)`);
     }
   } catch (e) {
-    unused.push(`the link (${message(e)})`);
+    unused.push(`the link (${shown(message(e))})`);
+  }
+  if (options.url === undefined && unused.length === 0 && typeof history !== 'undefined' && readLink()) {
+    try { history.replaceState(null, '', `${location.pathname}${location.search}`); } catch { /* a frame that forbids it keeps the link in the address */ }
   }
   drawData();
-  idle = refresh().then(() => { if (unused.length) status.textContent = `This playground could not use: ${unused.join(', ')}.`; });
+  idle = refresh().then(() => { if (unused.length) status.textContent = `${status.textContent ?? ''} Not used from the link: ${unused.join('; ')}.`.trim(); });
   return {
     destroy() {
       if (timer) clearTimeout(timer);

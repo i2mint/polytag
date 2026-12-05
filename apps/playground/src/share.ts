@@ -1,8 +1,8 @@
 /**
  * The playground's share link: its configuration in the URL fragment (which a server never
  * sees), in holdall's versioned envelope, under a key of its own. The link carries the choices
- * (which sample, format, grammar, backend, view, export shape) and nothing the person typed:
- * pasted data is not in it, a secret backend option never is, and a value from a link is
+ * (which sample, format, grammar, view, export shape, and the backend's name) and nothing the person typed:
+ * pasted data is not in it, no backend option is (a link never sets a path, an address or a credential), and a value from a link is
  * checked field by field before it is used, because a link comes from a stranger.
  */
 import { makeShareLink, readShareLink, unwrap, wrap, type ShareLink } from 'holdall';
@@ -18,9 +18,8 @@ export interface SharedConfig {
   readonly sample?: string;
   readonly format?: string;
   readonly grammar?: string;
+  /** The backend's name, for the person reading the link: a link never opens stored data (the playground applies only `inMemory`). */
   readonly backend?: string;
-  /** Non-secret option values (strings, numbers, booleans). */
-  readonly backendOptions?: Readonly<Record<string, string | number | boolean>>;
   readonly view?: string;
   readonly exportFormat?: string;
   readonly exportGrammar?: string;
@@ -28,7 +27,6 @@ export interface SharedConfig {
 
 const STRING_KEYS = ['sample', 'format', 'grammar', 'backend', 'view', 'exportFormat', 'exportGrammar'] as const;
 const MAX_STRING = 200;
-const MAX_OPTIONS = 20;
 
 /** The value as a `SharedConfig`, or an Error naming what is wrong. */
 export function checkShared(value: unknown): SharedConfig {
@@ -38,14 +36,6 @@ export function checkShared(value: unknown): SharedConfig {
     if ((STRING_KEYS as readonly string[]).includes(k)) {
       if (typeof v !== 'string' || v.length > MAX_STRING) throw new Error(`the link's ${k} is not a short text`);
       out[k] = v;
-    } else if (k === 'backendOptions') {
-      if (typeof v !== 'object' || v === null || Array.isArray(v) || Object.keys(v).length > MAX_OPTIONS) throw new Error("the link's backend options are not a small object");
-      const opts: Record<string, string | number | boolean> = {};
-      for (const [name, x] of Object.entries(v)) {
-        if (!(typeof x === 'string' && x.length <= MAX_STRING) && typeof x !== 'number' && typeof x !== 'boolean') throw new Error(`the link's backend option ${name} is not a short value`);
-        Object.defineProperty(opts, name, { value: x, enumerable: true, writable: true, configurable: true }); // a name like __proto__ is just a name
-      }
-      out[k] = opts;
     } else throw new Error(`the link carries something this playground does not know: ${k}`);
   }
   return out as SharedConfig;
