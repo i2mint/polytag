@@ -33,7 +33,11 @@ export type Shell = z.infer<typeof ShellSchema>;
 export const NavigatorSurfaceSchema = z.enum(['auto', 'tree', 'columns', 'facets', 'groupChips']);
 export type NavigatorSurface = z.infer<typeof NavigatorSurfaceSchema>;
 
-export const NavigatorConfigSchema = z.strictObject({ surface: NavigatorSurfaceSchema });
+/**
+ * `spaces`: the group spaces the `facets` surface shows, one panel each, in this order (ADR 0005).
+ * Default: every space the data has, when it has more than one.
+ */
+export const NavigatorConfigSchema = z.strictObject({ surface: NavigatorSurfaceSchema, spaces: z.array(z.string().min(1)).min(1).optional() });
 export type NavigatorConfig = z.infer<typeof NavigatorConfigSchema>;
 
 /** A family (a set of sibling tags, such as `status`) named by its key in the group space. */
@@ -137,6 +141,8 @@ export const SavedViewSchema = z.strictObject({
   scope: z
     .strictObject({ group: z.string().optional(), descendants: z.boolean(), includeSmart: z.boolean() })
     .optional(),
+  /** The facets' choices (ADR 0005): for each space, the values chosen; ANY value within a space, EVERY space. */
+  facets: z.record(z.string().min(1), z.array(z.string()).min(1)).optional(),
 });
 export type SavedView = z.infer<typeof SavedViewSchema>;
 
@@ -211,5 +217,11 @@ export const parseSavedView = (raw: unknown): SavedView => SavedViewSchema.parse
 
 /** Structural dirty marker: does the live view differ from its saved snapshot? */
 export function isDirty(saved: SavedView, live: SavedView): boolean {
-  return stableStringify(saved) !== stableStringify(live);
+  // the facets' choices compare as sets, and no choice is the same as an empty `facets`
+  const norm = (v: SavedView): SavedView => {
+    const entries = Object.entries(v.facets ?? {}).filter(([, xs]) => xs.length > 0).map(([k, xs]) => [k, [...new Set(xs)].sort()] as const);
+    const { facets: _drop, ...rest } = v;
+    return entries.length ? { ...rest, facets: Object.fromEntries(entries) } : rest;
+  };
+  return stableStringify(norm(saved)) !== stableStringify(norm(live));
 }

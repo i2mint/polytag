@@ -318,6 +318,7 @@ export async function taggedPort(collection: TaggedCollection<Record<string, unk
     fieldOf: (r, f) => inner.fieldOf?.(r, f),
     memberships: (id) => inner.memberships(id),
     groups: () => inner.groups(),
+    facets: () => inner.facets(),
     tag: tagInto,
     untag: (ids, group) => write(async () => toWrite(await collection.untag(ids, group, { space }))),
     retag: (ids, { remove, add }) => write(async () => toWrite(await collection.bulkTag(ids, { space, add: [add], remove: [...remove] }))),

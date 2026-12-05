@@ -25,7 +25,7 @@
 import { PROFILES, resolveProfile } from '@zodal/groups-core';
 import type { CollectionSeed } from './collection-seed.js';
 import { CONTAINS, defaultEdgeId, type SnapshotEdge, type SnapshotNode } from './model/snapshot.js';
-import type { Chip, CollectionPort, GroupInfo, PortFailure, WriteResult } from './views/index.js';
+import type { Chip, CollectionPort, GroupInfo, PortFacet, PortFailure, WriteResult } from './views/index.js';
 
 export interface SeedPortOptions {
   /** The space whose edges are the memberships. Default `groups`, else the first. */
@@ -36,6 +36,8 @@ export interface SeedPortOptions {
 
 /** The port, plus the current state as a seed. */
 export interface SeedPort extends CollectionPort<SnapshotNode> {
+  /** Every space of the data as a facet (ADR 0005). */
+  facets(): PortFacet[];
   toSeed(): CollectionSeed;
 }
 
@@ -114,8 +116,11 @@ export function collectionPortOf(seed: CollectionSeed, options: SeedPortOptions 
     index = { records, nodes, parents, families, groupIds: [...groups], familyRoots: new Set(sp.nodes.filter((n) => n.family).map((n) => n.id)) };
     return index;
   };
+  /** The facets as last read (see `facetsOf`). */
+  let facetCache: { state: State; facets: PortFacet[] } | undefined;
   const touched = (): void => {
     index = undefined;
+    facetCache = undefined;
   };
   const sp = (): State['spaces'][string] => state.spaces[space]!;
   const labelOfNode = (id: string): string => ix().nodes.get(id)?.label ?? id;
@@ -161,6 +166,35 @@ export function collectionPortOf(seed: CollectionSeed, options: SeedPortOptions 
     return undefined;
   };
 
+  /** Every space as a facet (ADR 0005): its group nodes as values, an item's containing groups as what it has. Read once per change (`touched`). */
+  const facetsOf = (st: State): PortFacet[] => {
+    if (facetCache?.state === st) return facetCache.facets;
+    const records = new Set(st.records.map((r) => r.id));
+    const facets = Object.entries(st.spaces).map(([name, sp]): PortFacet => {
+      // the same groups the port's own space has (non-record nodes and edge parents), less family roots (a family is not a value)
+      const parents = new Map<string, string[]>();
+      const groups = new Set<string>();
+      for (const n of sp.nodes) if (!records.has(n.id)) groups.add(n.id);
+      for (const e of sp.edges) {
+        if (e.kind !== CONTAINS || records.has(e.parent)) continue;
+        groups.add(e.parent);
+        const list = parents.get(e.child);
+        if (list) {
+          if (!list.includes(e.parent)) list.push(e.parent);
+        } else parents.set(e.child, [e.parent]);
+      }
+      const nodes = new Map(sp.nodes.map((n) => [n.id, n] as const));
+      for (const n of sp.nodes) if (n.family) groups.delete(n.id);
+      const values = [...groups].map((id) => {
+        const label = nodes.get(id)?.label;
+        return { id, ...(typeof label === 'string' ? { label } : {}) };
+      });
+      return { space: name, values, of: (id) => parents.get(id) ?? [] };
+    });
+    facetCache = { state: st, facets };
+    return facets;
+  };
+
   return {
     list: () => state.records.slice(),
     idOf: (r) => r.id,
@@ -169,6 +203,9 @@ export function collectionPortOf(seed: CollectionSeed, options: SeedPortOptions 
       const payload = (r as { payload?: unknown }).payload;
       if (typeof payload === 'object' && payload !== null && Object.hasOwn(payload, field)) return (payload as Record<string, unknown>)[field];
       return Object.hasOwn(r, field) ? (r as unknown as Record<string, unknown>)[field] : undefined;
+    },
+    facets(): PortFacet[] {
+      return facetsOf(state);
     },
     memberships(id): Chip[] {
       return (ix().parents.get(id) ?? []).map((g) => ({ group: g, label: labelOfNode(g), kind: 'static', removable: true }));
