@@ -23,6 +23,9 @@ importers:
 
   apps/playground:
     dependencies:
+      fflate:
+        specifier: ^0.8.2
+        version: 0.8.3
       holdall:
         specifier: ^0.1.0
         version: 0.1.0(@zodal/store@0.2.6(zod@4.6.5))

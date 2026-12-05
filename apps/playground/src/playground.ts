@@ -12,6 +12,7 @@ import { GAP_MESSAGES } from 'polytag/views';
 import { createBackend, defaultBackends, listBackends, type BackendDescriptor, type BackendEnv, type DocumentStore } from 'polytag/backends';
 import { createFormatRegistry } from 'polytag/formats';
 import { SAMPLES } from './samples.js';
+import { fromFolder, fromZip, type Entry } from './archive.js';
 import { readShared, shareLink, type SharedConfig } from './share.js';
 
 export interface PlaygroundOptions {
@@ -126,18 +127,56 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   function drawData(): void {
     const area = h('textarea', { id: 'data-text', rows: '10', spellcheck: 'false', 'aria-label': 'Your data', oninput: (e: Event) => { state.text = (e.target as HTMLTextAreaElement).value; state.filename = undefined; state.sample = undefined; schedule(); } });
     area.value = state.text;
+    const dataExtensions = new Set(formats.flatMap((f) => f.extensions));
+    const isData = (path: string): boolean => dataExtensions.has(path.slice(path.lastIndexOf('.')).toLowerCase());
+    const pick = h('select', { id: 'data-entry', onchange: async (e: Event) => { await load(entries[Number((e.target as HTMLSelectElement).value)]); } });
+    const pickLabel = h('label', { class: 'field', for: 'data-entry', hidden: true }, h('span', {}, 'File to read'), pick);
+    let entries: Entry[] = [];
+    const load = async (entry: Entry | undefined): Promise<void> => {
+      if (!entry) return;
+      try {
+        state.text = await entry.text();
+        state.filename = entry.path.slice(entry.path.lastIndexOf('/') + 1);
+        state.sample = undefined;
+        area.value = state.text;
+        schedule(0);
+      } catch (err) {
+        status.textContent = `Not read: ${message(err)}`;
+      }
+    };
+    /** List the data files of a folder or zip; read the one there is, or let the person choose. */
+    const offer = (list: Entry[], what: string): void => {
+      entries = list;
+      pickLabel.hidden = list.length < 2;
+      fill(pick, ...list.map((e, i) => h('option', { value: String(i) }, `${e.path} (${e.size} bytes)`)));
+      if (list.length === 0) status.textContent = `No file in a format polytag reads was found in ${what}.`;
+      else if (list.length === 1) void load(list[0]);
+      else { status.textContent = `${list.length} data files in ${what}: choose one to read.`; void load(list[0]); }
+    };
+    const guarded = async (fn: () => Promise<void> | void): Promise<void> => {
+      try { await fn(); } catch (err) { status.textContent = `Not read: ${message(err)}`; }
+    };
     const file = h('input', {
       type: 'file',
       id: 'data-file',
+      accept: '.zip,application/zip,text/*,application/json',
       onchange: async (e: Event) => {
         const f = (e.target as HTMLInputElement).files?.[0];
         if (!f) return;
+        if (/\.zip$/i.test(f.name)) return guarded(async () => offer(await fromZip(f, isData), f.name));
         state.text = await f.text();
         state.filename = f.name;
         state.sample = undefined;
         area.value = state.text;
         schedule(0);
       },
+    });
+    const folder = h('input', {
+      type: 'file',
+      id: 'data-folder',
+      webkitdirectory: true,
+      multiple: true,
+      onchange: (e: Event) => { const files = [...((e.target as HTMLInputElement).files ?? [])]; if (files.length) void guarded(() => offer(fromFolder(files, isData), 'the folder')); },
     });
     fill(dataBox, 
       heading('h-data', '1. Your data'),
@@ -148,7 +187,9 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
         area.value = s.text;
         schedule(0);
       }, 'data-sample'),
-      h('label', { class: 'field', for: 'data-file' }, h('span', {}, 'Or upload a file'), file),
+      h('label', { class: 'field', for: 'data-file' }, h('span', {}, 'Or upload a file or a zip'), file),
+      h('label', { class: 'field', for: 'data-folder' }, h('span', {}, 'Or a folder'), folder),
+      pickLabel,
       h('label', { class: 'field', for: 'data-text' }, h('span', {}, 'Paste text')),
       area,
     );
