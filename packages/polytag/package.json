@@ -23,6 +23,9 @@
       ],
       "views": [
         "./dist/views.d.ts"
+      ],
+      "tagged": [
+        "./dist/tagged.d.ts"
       ]
     }
   },
@@ -65,6 +68,16 @@
       "require": {
         "types": "./dist/views.d.cts",
         "default": "./dist/views.cjs"
+      }
+    },
+    "./tagged": {
+      "import": {
+        "types": "./dist/tagged.d.ts",
+        "default": "./dist/tagged.js"
+      },
+      "require": {
+        "types": "./dist/tagged.d.cts",
+        "default": "./dist/tagged.cjs"
       }
     },
     "./package.json": "./package.json"

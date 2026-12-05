@@ -32,6 +32,7 @@ const EXPECTED: Record<string, string[]> = {
     'isPlainObject', 'isTable', 'json', 'jsonc', 'locate', 'slashComments', 'stripValues', 'toml',
     'tomlComments', 'tryDecode', 'tsv', 'yaml', 'yamlComments',
   ],
+  './tagged': ['tagged'],
   './backends': ['BackendConflictError', 'createBackend', 'createBackendCatalog', 'defaultBackends', 'listBackends'],
   './views': [
     'DEFAULT_INTERACTION', 'DEFAULT_VIEWS', 'FamilyRefSchema', 'FieldsConfigSchema', 'GAP_MESSAGES',

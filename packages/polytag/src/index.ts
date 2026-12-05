@@ -124,4 +124,3 @@ export {
   polytag,
   suggestProfile,
 } from './facade.js';
-export type { TaggedOptions } from './tagged.js';
