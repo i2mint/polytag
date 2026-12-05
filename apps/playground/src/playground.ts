@@ -131,6 +131,16 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     );
 
   // ---- 1. data ------------------------------------------------------------------------------
+  /** Lucide's chevron-down, inline (DESIGN.md: one icon set, never a text glyph): says the Upload control opens a menu. */
+  const chevron = (): SVGSVGElement => {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', 'm6 9 6 6 6-6');
+    svg.append(path);
+    return svg;
+  };
   let closeUploadOutside: ((e: Event) => void) | undefined;
   function drawData(): void {
     const area = h('textarea', { id: 'data-text', rows: '10', spellcheck: 'false', 'aria-label': 'Your data', oninput: (e: Event) => { state.text = (e.target as HTMLTextAreaElement).value; state.filename = undefined; state.sample = undefined; schedule(); } });
@@ -201,7 +211,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     const upload = h(
       'details',
       { class: 'upload', 'data-upload': '' },
-      h('summary', {}, 'Upload'),
+      h('summary', {}, 'Upload', chevron()),
       h(
         'div',
         { class: 'upload-menu' },
