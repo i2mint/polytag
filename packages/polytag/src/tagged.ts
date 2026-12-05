@@ -9,7 +9,9 @@
  * `GroupStore` (in memory, over the space's snapshot). The records go to `provider` (default:
  * an in-memory provider over the app's records). `@zodal/groups-collection` and
  * `@zodal/store` are optional peers of the package, imported by this subpath and nowhere else,
- * so the root entry carries neither import nor their types.
+ * so the root entry carries neither import nor their types. Importing this subpath without them
+ * fails at load with the runtime's own module-not-found error naming the package; both are needed
+ * even when a `provider` is given.
  *
  * **A detached copy.** Each call builds its own collection from the app's data as it was at
  * `polytag()`; what is done through it is not seen by `app.collection`, `mount` or `open`
@@ -29,7 +31,7 @@ import type { CollectionSeed } from './collection-seed.js';
 import type { SpaceProfile } from './facade.js';
 import { compareOrder, type SpaceSnapshot } from './model/snapshot.js';
 
-/** Options of `app.tagged()`. */
+/** Options of `tagged(app)`. */
 export interface TaggedOptions {
   /** Spaces whose memberships live on a record field: `{ spaceName: 'fieldName' }`. The others are group stores. */
   readonly embedded?: Readonly<Record<string, string>>;

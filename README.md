@@ -66,7 +66,7 @@ pnpm check:boundaries
 
 | Path | What |
 |---|---|
-| `packages/polytag` | the `polytag` npm package: `polytag` (tag-aware root), `polytag/formats`, `polytag/backends`, `polytag/views` (tag-agnostic) |
+| `packages/polytag` | the `polytag` npm package: `polytag` (tag-aware root), `polytag/tagged` (tag-aware: zodal-groups' operations over an app), `polytag/formats`, `polytag/backends`, `polytag/views` (tag-agnostic) |
 | `apps/playground` | private Vite app, not published |
 | `packages/polytag/subpaths.json` | the list of subpaths, their sources and which are tag-aware (read by tsup and the boundary check) |
 | `scripts/check-boundaries.mjs` | the boundary check below |
