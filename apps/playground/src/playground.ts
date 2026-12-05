@@ -12,6 +12,7 @@ import { GAP_MESSAGES } from 'polytag/views';
 import { createBackend, defaultBackends, listBackends, type BackendDescriptor, type BackendEnv, type DocumentStore } from 'polytag/backends';
 import { createFormatRegistry } from 'polytag/formats';
 import { SAMPLES } from './samples.js';
+import { createEventLog, logged } from './event-log.js';
 import { fromFolder, fromZip, type Entry } from './archive.js';
 import { readShared, shareLink, type SharedConfig } from './share.js';
 
@@ -74,7 +75,8 @@ function pending(button: HTMLElement, fn: () => Promise<void> | void, onError: (
 }
 
 export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = {}): { destroy(): void; ready(): Promise<void> } {
-  const env: BackendEnv = options.env ?? { storage: typeof localStorage === 'undefined' ? undefined : localStorage, fetch: typeof fetch === 'undefined' ? undefined : fetch.bind(globalThis) };
+  const eventLog = createEventLog();
+  const env: BackendEnv = logged(options.env ?? { storage: typeof localStorage === 'undefined' ? undefined : localStorage, fetch: typeof fetch === 'undefined' ? undefined : fetch.bind(globalThis) }, eventLog);
   const catalog = defaultBackends();
   const backends = (): BackendDescriptor<any>[] => listBackends(catalog, env, { runtime: 'browser' });
   const formats = createFormatRegistry().list();
@@ -94,6 +96,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   const dataBox = h('section', { 'aria-labelledby': 'h-data' });
   const readBox = h('section', { 'aria-labelledby': 'h-read' });
   const backendBox = h('section', { 'aria-labelledby': 'h-backend' });
+  const logBox = h('section', { class: 'event-log', 'aria-labelledby': 'h-log' });
   const importBox = h('section', { class: 'import-plan', 'aria-labelledby': 'h-import' });
   const viewBox = h('section', { 'aria-labelledby': 'h-view' });
   const liveBox = h('div', { class: 'live', 'aria-label': 'The live view' });
@@ -107,6 +110,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     readBox,
     backendBox,
     importBox,
+    logBox,
     viewBox,
     h('section', { 'aria-labelledby': 'h-live' }, h('h2', { id: 'h-live' }, '5. Try it'), liveBox),
     exportBox,
@@ -348,6 +352,22 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     fill(codeBox, heading('h-code', '7. The code'), h('p', {}, 'This reproduces what you configured (secrets become environment variables, never values).'), h('pre', { class: 'out', tabindex: '0' }, code), copy);
   }
 
+  // ---- the backend's event log ---------------------------------------------------------------
+  // The section is built once and its list updated in place, so focus on Clear survives an autosave and a screen reader sees one log.
+  const logList = h('ol', { class: 'log', role: 'log', 'aria-label': 'Backend events' });
+  const logNone = h('p', { class: 'none' }, 'Nothing yet.');
+  const logClear = h('button', { type: 'button', onclick: () => eventLog.clear() }, 'Clear');
+  let logOn = false;
+  function drawLog(): void {
+    const events = eventLog.events;
+    if (state.backend === 'inMemory') { logOn = false; return fill(logBox); } // the in-memory backend has nothing to report
+    if (!logOn) { fill(logBox, heading('h-log', 'What the backend did'), logNone, logList, h('p', {}, logClear)); logOn = true; }
+    logNone.hidden = events.length > 0;
+    logClear.disabled = events.length === 0;
+    fill(logList, ...events.slice(-20).map((e) => h('li', {}, `${new Date(e.at).toLocaleTimeString()} ${e.op} ${e.target}: ${e.result}`)));
+  }
+  eventLog.onChange(() => drawLog());
+
   // ---- 8. share ------------------------------------------------------------------------------
   const here = (): string => options.url ?? (typeof location === 'undefined' ? 'https://example.invalid/' : location.href);
   /** What a link would carry: the choices, no pasted data, no secret option. */
@@ -382,8 +402,10 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   }
 
   // ---- the loop -----------------------------------------------------------------------------
+  let lastBackend = state.backend;
   async function refresh(): Promise<void> {
     const me = ++run;
+    if (state.backend !== lastBackend) { lastBackend = state.backend; eventLog.clear(); } // each backend's log is its own
     let fell: string | undefined;
     status.textContent = 'Reading…';
     status.setAttribute('aria-busy', 'true');
@@ -396,7 +418,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
       current = undefined;
       fill(liveBox, );
       if (!read.ok || !read.format || !read.grammar) {
-        for (const b of [viewBox, exportBox, codeBox, importBox, shareBox]) fill(b);
+        for (const b of [viewBox, exportBox, codeBox, importBox, shareBox, logBox]) fill(b);
         status.textContent = 'Fix the problems above to continue.';
         return;
       }
@@ -421,7 +443,8 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
       const store = await createBackend(catalog, state.backend, state.backendOptions, env); // a bad option form says so here, not in the view
       if (state.backend === 'inMemory') fill(importBox);
       else drawImportPlan(app.collection, await store.load().catch(() => undefined), store);
-      current = state.backend === 'inMemory' ? app.mount(liveBox) : await app.open(liveBox);
+      current = state.backend === 'inMemory' ? app.mount(liveBox) : await app.open(liveBox, { env });
+      drawLog();
       status.textContent = `Read as ${read.format} / ${read.grammar}.${fell ? ` ${fell}` : ''}${hint}`;
     } catch (e) {
       if (me === run) status.textContent = `Problem: ${message(e)}`;
