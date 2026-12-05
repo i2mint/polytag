@@ -3,11 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { mountPlayground } from '../src/playground.js';
 import { SAMPLES } from '../src/samples.js';
 
-const mount = async (text?: string) => {
+const mount = async (text?: string, url?: string) => {
   document.body.replaceChildren(); // ids are unique per document: a root left by an earlier test would shadow this one
   const root = document.createElement('main');
   document.body.append(root);
-  const app = mountPlayground(root, { debounceMs: 0, env: { storage: window.localStorage } });
+  const app = mountPlayground(root, { debounceMs: 0, env: { storage: window.localStorage, fetch: (async () => ({ status: 404, ok: false, text: async () => '' })) as never }, ...(url ? { url } : {}) });
   await app.ready();
   if (text !== undefined) {
     const area = root.querySelector<HTMLTextAreaElement>('#data-text')!;
@@ -150,6 +150,41 @@ describe('playground', () => {
     await settle();
     expect(window.localStorage.getItem(key)).toBe(elsewhere); // not overwritten
     expect(root.querySelector('.status')!.textContent).toMatch(/Not imported: .*changed elsewhere/);
+    app.destroy();
+  });
+
+  it('the share link carries the choices, not the pasted data and never a credential; opening it restores them', async () => {
+    const { root, app } = await mount();
+    const sel = root.querySelector<HTMLSelectElement>('#backend-name')!;
+    sel.value = 'http';
+    sel.dispatchEvent(new Event('change'));
+    await settle();
+    const url = root.querySelector<HTMLInputElement>('#bk-url')!;
+    url.value = 'https://example.org/secret-place';
+    url.dispatchEvent(new Event('change'));
+    await settle();
+    await app.ready();
+    const link = root.querySelector<HTMLInputElement>('#share-link')!.value;
+    expect(root.querySelector('#h-share')).not.toBeNull();
+    expect(link).toContain('#ptpg=');
+    expect(decodeURIComponent(link)).not.toContain('secret-place'); // url is a secret field
+    expect(root.textContent).toMatch(/Credentials you typed are not in the link/);
+    app.destroy();
+    const typed = await mount('[{"id":"private-thing","tags":["t"]}]');
+    expect(typed.root.querySelector<HTMLInputElement>('#share-link')!.value).not.toContain('private-thing');
+    expect(typed.root.querySelector('#h-share ~ p, #h-share + p')!.textContent).toMatch(/not your data/);
+    typed.app.destroy();
+    const opened = await mount(undefined, `https://example.org/p/#ptpg=${new URL(link).hash.split('ptpg=')[1]}`);
+    expect(opened.root.querySelector<HTMLSelectElement>('#backend-name')!.value).toBe('http');
+    opened.app.destroy();
+  });
+
+  it('a link naming what this playground does not have says so and opens on the defaults', async () => {
+    const { shareLink } = await import('../src/share.js');
+    const url = shareLink({ sample: 'no-such-sample', backend: 'no-such-backend', format: 'no-such-format' }, 'https://example.org/p/').url;
+    const { root, app } = await mount(undefined, url);
+    expect(root.querySelector('.status')!.textContent).toMatch(/could not use: sample no-such-sample, format no-such-format, backend no-such-backend/);
+    expect(root.querySelector<HTMLSelectElement>('#backend-name')!.value).toBe('inMemory');
     app.destroy();
   });
 });
