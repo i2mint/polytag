@@ -140,12 +140,20 @@ export function groupsNavigator<R extends object = Record<string, unknown>>(opti
       }
       broken = false;
       const hadFocus = host.contains(doc.activeElement);
+      // a tree keeps what the user opened (and its highlight) across a rebuild of the groups
+      const kept = surface === 'tree' && renderer ? { expanded: (renderer as TreeRenderer).expanded(), selected: (renderer as TreeRenderer).selected() } : undefined;
       renderer?.destroy();
       host.replaceChildren();
       groups = next;
       renderer =
         surface === 'tree'
-          ? renderTree(host, groups, { draggable: false, groupActivate: 'select', onSelect: (id) => choose(String(id), [String(id)]), label: 'Groups' })
+          ? renderTree(host, groups, {
+              draggable: false,
+              groupActivate: 'select',
+              onSelect: (id) => choose(String(id), [String(id)]),
+              label: 'Groups',
+              ...(kept ? { initialExpanded: kept.expanded, ...(kept.selected !== undefined ? { initialSelected: kept.selected } : {}) } : {}),
+            })
           : renderColumns(host, groups, { draggable: false, onSelect: (id, path) => choose(String(id), path.map(String)) });
       // the path the user took, kept across a redraw when it still holds
       if (surface === 'columns' && trail.length && isPath(trail)) (renderer as ColumnsRenderer).reveal(trail as never);
@@ -164,11 +172,15 @@ export function groupsNavigator<R extends object = Record<string, unknown>>(opti
         const target = s.kind === 'group' ? (trail[trail.length - 1] === s.group && isPath(trail) ? trail : (groups?.path(s.group)?.path.map(String) ?? [])) : [];
         trail = [...target];
         (renderer as ColumnsRenderer | undefined)?.reveal(target as never);
-      } else if (!broken && (s.kind !== 'group' || trail[0] !== s.group)) {
-        // the tree keeps its own selection: redrawn so it does not show a scope the view has left
+      } else if (!broken && renderer) {
+        // a scope set from elsewhere: open the path to it and highlight it; one the tree cannot show clears the highlight
+        const tree = renderer as TreeRenderer;
         trail = s.kind === 'group' ? [s.group] : [];
-        build();
-        shown = key;
+        if (s.kind !== 'group') tree.select(undefined);
+        else if (tree.selected() !== s.group) {
+          const path = groups?.path(s.group)?.path;
+          if (!path || !tree.reveal(path)) tree.select(undefined);
+        }
       }
     };
     const update = (): void => {
