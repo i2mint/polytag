@@ -269,6 +269,7 @@ const httpBackend: BackendDescriptor<z.infer<typeof httpOptions>> = {
     const secrets = [options.url, parsed.search, ...Object.values(options.headers ?? {})].filter((x) => x.length > 2).sort((a, b) => b.length - a.length);
     const scrub = (text: string): string => secrets.reduce((t, x) => t.split(x).join('[redacted]'), text);
     let etag: string | undefined;
+    let absent = false; // the last GET said 404: a PUT must create, not replace what someone made since
     /** One request, the body read inside the same time limit. */
     const request = async (method: string, body?: string): Promise<{ reply: FetchReply; text?: string }> => {
       const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
@@ -282,7 +283,7 @@ const httpBackend: BackendDescriptor<z.infer<typeof httpOptions>> = {
       const work = (async () => {
         const reply = await doFetch(options.url, {
           method,
-          headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(options.headers ?? {}), ...(method === 'PUT' && etag ? { 'If-Match': etag } : {}) },
+          headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(options.headers ?? {}), ...(method === 'PUT' && etag ? { 'If-Match': etag } : method === 'PUT' && absent ? { 'If-None-Match': '*' } : {}) },
           ...(body !== undefined ? { body } : {}),
           ...(controller ? { signal: controller.signal } : {}),
         });
@@ -302,10 +303,12 @@ const httpBackend: BackendDescriptor<z.infer<typeof httpOptions>> = {
         const { reply, text } = await request('GET');
         if (reply.status === 404) {
           etag = undefined;
+          absent = true;
           return undefined;
         }
         if (!reply.ok) throw new Error(`http backend: GET ${where} answered ${reply.status}`);
         etag = reply.headers?.get('etag') ?? undefined;
+        absent = false;
         if (byteLength(text ?? '') > maxBytes) throw new Error(`http backend: the document is larger than ${maxBytes} bytes`);
         try {
           return JSON.parse(text ?? '') as unknown;
@@ -320,6 +323,7 @@ const httpBackend: BackendDescriptor<z.infer<typeof httpOptions>> = {
         if (reply.status === 412) throw new BackendConflictError(`the document at ${where} changed elsewhere since it was read: load it again before saving`);
         if (!reply.ok) throw new Error(`http backend: PUT ${where} answered ${reply.status}`);
         etag = reply.headers?.get('etag') ?? undefined;
+        absent = false;
       },
     };
   },

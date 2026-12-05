@@ -77,6 +77,7 @@ describe('the default backends: a document store each', () => {
     await store.save({ x: 1 });
     expect(calls[1]!.init.method).toBe('PUT');
     expect((calls[1]!.init.headers as Record<string, string>).Authorization).toBe('Bearer s3cr3t');
+    expect((calls[1]!.init.headers as Record<string, string>)['If-None-Match']).toBe('*'); // it was not there: create, never replace what someone made since
     status = 200;
     expect(await store.load()).toEqual({ x: 1 });
     body = '<html>';

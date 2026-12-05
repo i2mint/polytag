@@ -39,6 +39,7 @@ const httpMedium = () => {
   const reply = (status: number, text = '') => ({ status, ok: status < 300, text: async () => text, headers: { get: (n: string) => (n.toLowerCase() === 'etag' ? `"${version}"` : null) } });
   return async (_url: string, init: { method: string; body?: string; headers?: Record<string, string> }) => {
     if (init.method === 'GET') return body === undefined ? reply(404) : reply(200, body);
+    if (init.headers?.['If-None-Match'] === '*' && body !== undefined) return reply(412);
     if (init.headers?.['If-Match'] !== undefined && init.headers['If-Match'] !== `"${version}"`) return reply(412);
     body = init.body;
     version++;
