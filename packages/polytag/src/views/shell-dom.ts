@@ -16,7 +16,7 @@
  * taxonomy: columns; anything else: facets). A click goes to the scope the model gave the
  * button (a group named like a pseudo-scope stays a group).
  *
- * The inspector says how many items are selected (and how many a filter hides), lists up to
+ * The inspector lists up to
  * 20 of them with their chips and the fields the lens lists (`fields.order`, minus
  * `fields.hidden`; none when the lens lists none: a record's other fields are not shown),
  * and has one tag button per assignable tag (`aria-pressed` true / false / `mixed` for some of
@@ -317,8 +317,7 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
     const parts: Node[] = [];
     if (sel.count === 0) parts.push(make('p', { 'data-empty': '' }, 'Select an item to see it and tag it.'));
     else {
-      const hidden = Math.max(0, sel.count - inspected.length);
-      parts.push(make('p', { 'data-selection-summary': '' }, `${sel.count} selected${hidden ? `, ${hidden} hidden by the filter` : ''}`));
+      // the count is said once: by the live region (on change) and the list head ("3 of 12 selected", or "not shown"); not again here
       const list = make('ul', { 'data-inspected-list': '' });
       for (const row of inspected.slice(0, INSPECTED_MAX)) {
         const li = make('li', { 'data-inspected': row.id });

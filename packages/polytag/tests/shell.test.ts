@@ -210,11 +210,14 @@ describe('the filter box', () => {
 import { renderLayout } from '../src/views/index.js';
 
 describe('the shell, review fixes', () => {
-  it('the inspector says how many are selected and how many the filter hides', () => {
+  it('the selection count is said once to the eye (the list head), and the live region announces the change; the inspector does not repeat it', () => {
     const { el, model } = mount();
     model.dispatch('select', { ids: ['a', 'b'] });
     model.dispatch('set-filter', { text: 'apple' });
-    expect($(el, '[data-inspector]').textContent).toMatch(/2 selected, 1 hidden by the filter/);
+    expect($(el, '[data-count]').textContent).toMatch(/2 selected, 1 not shown/);
+    expect($(el, '[data-live]').textContent).toMatch(/2 items selected, 1 hidden by the filter/);
+    expect($(el, '[data-inspector]').textContent).not.toMatch(/\d+ selected/);
+    expect(el.querySelector('[data-selection-summary]')).toBeNull();
   });
 
   it('the inspector shows only the fields the lens lists, and trims long values', () => {
