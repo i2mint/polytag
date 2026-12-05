@@ -98,3 +98,4 @@ label[data-head-label] { display: inline-flex; align-items: center; gap: 0.25rem
 [data-toolbar] { min-height: 2.75rem; }
 [data-confirm] { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.5rem; border: var(--border-width) solid var(--destructive); border-radius: var(--radius); }
 [data-confirm][hidden] { display: none; }
+.live-note { margin: 0; padding: 1rem; color: var(--muted-foreground); border: var(--border-width) dashed var(--border); border-radius: var(--radius); }

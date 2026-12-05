@@ -226,6 +226,7 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
     confirming = undefined;
     confirmEl.hidden = true;
     confirmEl.replaceChildren();
+    selectionBar.inert = false;
     // the focus never falls to the page: back to the command, else to the rows
     if ((focusBack || hadFocus) && was) (selectionBar.querySelector<HTMLElement>(`[data-command="${was}"]:not([disabled])`) ?? boxes()[0] ?? header).focus();
   };
@@ -239,6 +240,7 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
     const hadFocus = confirmEl.contains(doc.activeElement);
     confirmEl.replaceChildren(text, ok, no);
     confirmEl.hidden = false;
+    selectionBar.inert = true; // one question at a time: the bar's own Delete waits for the answer
     if (fresh || hadFocus) no.focus(); // the safe answer holds the focus
   };
 
