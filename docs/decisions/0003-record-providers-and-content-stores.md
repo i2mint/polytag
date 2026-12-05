@@ -28,7 +28,7 @@ The adapters live in a new tag-agnostic subpath, **`polytag/providers`**, the on
 |---|---|---|
 | `fromProviderDescriptor(descriptor, { documentId, field })` | one record `polytag`, field `document` | per-record storage, with the async port (#52) |
 | `env.live[name]` | none (a descriptor with a required live option is not listed) | the app's configured client (`S3Client`, `SupabaseClient`) |
-| `OpenOptions.contentCatalog` | `defaultContentBackends()` (`inMemory`) | zodal blob descriptors through `contentFromProviderDescriptor`; an `fs` content store (Node), a follow-up |
+| `OpenOptions.contentCatalog` | `defaultContentBackends()` (`inMemory`) | zodal blob descriptors through `contentFromProviderDescriptor`; an `fs` content store (Node): `fs` in `defaultContentBackends()`, a folder with one file per record id and field (i2mint/polytag#67) |
 
 ## Consequences
 
