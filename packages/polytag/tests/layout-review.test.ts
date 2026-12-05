@@ -256,3 +256,102 @@ describe('the selection bar (i2mint/polytag#63)', () => {
     expect([...$(el, '[data-selection-bar]').querySelectorAll('[data-command]')].map((b) => b.getAttribute('data-command'))).toEqual(['clear-selection', 'delete']);
   });
 });
+
+
+describe('what the playground design review of #63 found (#76, #77, #78)', () => {
+  const many = Array.from({ length: 600 }, (_, i) => ({ id: `i${i}`, title: `Item ${i}`, groups: ['x'] }));
+
+  it('#78: each row box sits in a label that carries the touch target, and a press on the label toggles it', () => {
+    const { el } = mount();
+    const cell = box(el, 'a').closest('label[data-row-box]') as HTMLElement;
+    expect(cell).not.toBeNull();
+    cell.click();
+    expect(box(el, 'a').checked).toBe(true);
+  });
+
+  it('#78: a disabled command says why as text, not only as a title', () => {
+    const { el } = mount();
+    expect($(el, '[data-reasons]').textContent).toMatch(/Undo: nothing to undo/);
+  });
+
+  it('#76: Select all matching shows only when the list holds more than it draws; the header box and the count are one line apart from the create row', () => {
+    const small = mount();
+    expect(small.el.querySelector('[data-select-all]')).toBeNull();
+    expect($(small.el, '[data-list-head] [data-select-header]')).not.toBeNull();
+    expect($(small.el, '[data-count]').textContent).toBe('4 items');
+    const big = mount(many);
+    expect($(big.el, '[data-select-all]').textContent).toBe('Select all matching (600)');
+    $(big.el, '[data-select-all]').click();
+    expect($(big.el, '[data-live]').textContent).toMatch(/All 600 matching items selected/);
+  });
+
+  it('#76: Mod+A still selects all when the button is not drawn', () => {
+    const { el, model } = mount();
+    key(el, { key: 'a', ctrlKey: true });
+    expect(model.selection().mode).toBe('query');
+  });
+
+  describe('#77: Delete asks first when selected items are hidden', () => {
+    const hidden = () => {
+      const m = mount();
+      m.model.dispatch('select', { ids: ['a', 'b'] });
+      m.model.dispatch('set-filter', { text: m.port.list().find((i) => i.id === 'a')!.title });
+      return m;
+    };
+    it('the command carries the question, and a headless dispatch without confirmed is refused', async () => {
+      const { model, port } = hidden();
+      const hiddenN = model.selection().hiddenSelectedCount;
+      expect(hiddenN).toBeGreaterThan(0);
+      const del = model.commands().find((c) => c.id === 'delete')!;
+      expect(del.confirm).toMatch(new RegExp(`Delete 2 items\\? ${hiddenN} (is|are) not shown`));
+      const before = port.list().length;
+      expect(await model.dispatch('delete')).toMatchObject({ ok: false });
+      expect(port.list()).toHaveLength(before);
+      expect(await model.dispatch('delete', { confirmed: true })).toMatchObject({ ok: true });
+      expect(port.list()).toHaveLength(before - 2);
+    });
+    it('the DOM asks, Cancel keeps everything, Delete goes ahead', () => {
+      const { el, port } = hidden();
+      const before = port.list().length;
+      $(el, 'button[data-command="delete"]').click();
+      expect($(el, '[data-confirm]').hidden).toBe(false);
+      expect($(el, '[data-confirm-text]').textContent).toMatch(/not shown/);
+      expect(port.list()).toHaveLength(before);
+      $(el, 'button[data-confirm-no]').click();
+      expect($(el, '[data-confirm]').hidden).toBe(true);
+      expect(port.list()).toHaveLength(before);
+      $(el, 'button[data-command="delete"]').click();
+      $(el, 'button[data-confirm-yes]').click();
+      expect(port.list()).toHaveLength(before - 2);
+    });
+    it('the question follows the selection: a yes to a stale question deletes nothing, and the dialog shows the new one', async () => {
+      const { el, model, port } = hidden();
+      $(el, 'button[data-command="delete"]').click();
+      const before = $(el, '[data-confirm-text]').textContent;
+      model.dispatch('select', { ids: ['a'], how: 'toggle' }); // untick the visible row
+      expect($(el, '[data-confirm-text]').textContent).not.toBe(before);
+      expect(await model.dispatch('delete', { confirmed: before })).toMatchObject({ ok: false });
+      expect(port.list().some((i) => i.id === 'b')).toBe(true);
+    });
+    it('the focus stays in the layout after the answer, and the reasons line lists only the buttons that show', () => {
+      const { el, port } = hidden();
+      $(el, 'button[data-command="delete"]').click();
+      $(el, 'button[data-confirm-yes]').click();
+      expect(el.contains(document.activeElement)).toBe(true);
+      expect(port.list().length).toBeGreaterThan(0);
+      const idle = mount();
+      expect($(idle.el, '[data-reasons]').textContent).not.toMatch(/Delete items|Clear selection/);
+    });
+    it('Escape cancels the question; with nothing hidden Delete needs no question', () => {
+      const { el } = hidden();
+      $(el, 'button[data-command="delete"]').click();
+      key(el, { key: 'Escape' });
+      expect($(el, '[data-confirm]').hidden).toBe(true);
+      const plain = mount();
+      plain.model.dispatch('select', { ids: ['a'] });
+      expect(plain.model.commands().find((c) => c.id === 'delete')!.confirm).toBeUndefined();
+      $(plain.el, 'button[data-command="delete"]').click();
+      expect($(plain.el, '[data-confirm]').hidden).toBe(true);
+    });
+  });
+});

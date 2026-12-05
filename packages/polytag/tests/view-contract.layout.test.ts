@@ -42,7 +42,12 @@ function layoutDriver(layout: 'table' | 'list' | 'cards' | 'board' | 'timeline' 
         if (box.checked !== want.has(id)) click(box);
       }
     },
-    selectAllMatching: () => click(el.querySelector('[data-select-all]')),
+    // the button only shows when the list holds more than it draws (#76); otherwise the gesture is Mod+A
+    selectAllMatching: () => {
+      const b = el.querySelector('[data-select-all]');
+      if (b) click(b);
+      else el.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
+    },
     header: () => {
       const h = el.querySelector('input[data-select-header]') as HTMLInputElement;
       return h.indeterminate ? 'some' : h.checked ? 'all' : 'none';
@@ -64,7 +69,7 @@ function layoutDriver(layout: 'table' | 'list' | 'cards' | 'board' | 'timeline' 
     // the layout has buttons for the argument-less commands; the others (a group, a tag, text) are the shell's, read from the model
     enabledCommands: () => [
       ...[...el.querySelectorAll('button[data-command]')].filter((b) => !(b as HTMLButtonElement).disabled).map((b) => b.getAttribute('data-command')!),
-      ...model.commands().filter((c) => c.enabled && !LAYOUT_COMMANDS.includes(c.id as never)).map((c) => c.id),
+      ...model.commands().filter((c) => c.enabled && (!LAYOUT_COMMANDS.includes(c.id as never) || (c.id === 'select-all' && !el.querySelector('[data-select-all]')))).map((c) => c.id), // select-all without its button is Mod+A
     ],
     disabledReason: (c) => {
       const b = el.querySelector(`button[data-command="${c}"]`) as HTMLButtonElement | null;

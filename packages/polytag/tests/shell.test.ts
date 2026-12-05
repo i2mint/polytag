@@ -36,7 +36,12 @@ function shellDriver(): ContractDriver {
         if (box.checked !== want.has(id)) click(box);
       }
     },
-    selectAllMatching: () => click(el.querySelector('[data-select-all]')),
+    // the button only shows when the list holds more than it draws (#76); otherwise the gesture is Mod+A
+    selectAllMatching: () => {
+      const b = el.querySelector('[data-select-all]');
+      if (b) click(b);
+      else el.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
+    },
     header: () => {
       const h = el.querySelector('input[data-select-header]') as HTMLInputElement;
       return h.indeterminate ? 'some' : h.checked ? 'all' : 'none';
