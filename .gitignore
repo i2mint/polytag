@@ -17,3 +17,6 @@ dist/
 probe*.cjs
 probe*.mjs
 _probe*
+
+# a literal ~ folder, written by npm when tests run with a sandboxed HOME
+~/
