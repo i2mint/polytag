@@ -276,6 +276,8 @@ function defaultEnv(backend: string): BackendEnv {
   return { ...(storage ? { storage } : {}), ...(typeof g.fetch === 'function' ? { fetch: g.fetch.bind(globalThis) as never } : {}) };
 }
 
+const omitLabel = ({ label: _label, ...rest }: SnapshotNode): SnapshotNode => rest;
+
 /** The one call. Rejects (with the diagnostics) when the data does not read, and on a config that does not fit. */
 export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
   const data = config?.data;
@@ -401,7 +403,8 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       let readOnly = false;
       let stored: unknown;
       const codec = openOptions.codec;
-      const primary = codec?.primary ?? 'groups';
+      const primary = codec?.primary ?? wanted ?? 'groups'; // by default the space being viewed is the layout's own
+      let readParams: Readonly<Record<string, unknown>> | undefined; // what the read detected (the file's shape), written back the same
       /** The stored document as a collection: the app's own seed, or the layout read through the codec. */
       const decode = async (doc: unknown): Promise<CollectionSeed> => {
         if (!codec) {
@@ -410,13 +413,21 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         }
         const read = await readText(JSON.stringify(doc), { format: 'json', grammar: codec.grammar, ...(codec.params ? { params: codec.params } : {}) });
         if (!read.ok) throw new Error(read.diagnostics.filter((d) => d.severity === 'error').map((d) => d.message).join('; ') || 'it does not read');
+        // a read that had to guess (a repeated id, a coerced value) would be saved as the guess: not without a person looking at the file
+        const warned = read.diagnostics.filter((d) => d.severity === 'warning');
+        if (warned.length) throw new Error(`it reads only with warnings (${warned.map((d) => d.message).join('; ')}); fix the file first`);
+        readParams = read.params;
         return toCollectionSeed(read, { primary });
       };
       /** What is saved: the seed, or the layout written through the codec (refused when it would lose something nobody agreed to lose). */
       const encode = async (seed: CollectionSeed): Promise<unknown> => {
         if (!codec) return seed;
         const parts = fromCollectionSeed(seed, { primary });
-        const written = await writeText(parts.space, { format: 'json', grammar: codec.grammar, ...(codec.params ? { params: codec.params } : {}), spaces: parts.spaces });
+        // a group made in the app with the name typed for it ("Brand New" -> brand-new) has a label that is only its id spelt out: nothing to lose
+        const plain = (n: SnapshotNode): SnapshotNode => (typeof n.label === 'string' && n.label.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') === n.id ? omitLabel(n) : n);
+        const space: SpaceSnapshot = { nodes: parts.space.nodes.map(plain), edges: parts.space.edges };
+        const params = { ...(readParams ?? {}), ...(codec.params ?? {}) };
+        const written = await writeText(space, { format: 'json', grammar: codec.grammar, ...(Object.keys(params).length ? { params } : {}), spaces: parts.spaces });
         if (!written.loss.lossless && !(await (openOptions.onLoss ?? (() => false))(written.loss))) {
           throw new Error(`not saved: writing this layout would lose ${written.loss.losses.filter((l) => l.severity !== 'encode').map((l) => `${l.count} (${l.kind})`).join(', ')}; pass onLoss to agree to it`);
         }

@@ -98,4 +98,38 @@ describe('open over a layout', () => {
     expect(agreed.errors).toEqual([]);
     expect(Array.isArray(agreed.body)).toBe(true);
   });
+
+  it('a tag made in the app with a typed name saves (its label is only its id spelt out), and every later change saves too', async () => {
+    const server = endpoint(META);
+    const errors: Error[] = [];
+    const opened = await (await make()).open(el(), { env: { fetch: server.fetch }, codec, onError: (e) => errors.push(e) });
+    opened.model.dispatch('select', { ids: ['d3'] });
+    opened.model.dispatch('tag-new', { name: 'Brand New' });
+    await opened.flush();
+    opened.model.dispatch('toggle-tag', { group: 'review' });
+    await opened.flush();
+    expect(errors).toEqual([]);
+    const doc = server.stored() as { id: string; tags: string[] }[];
+    expect(doc.find((r) => r.id === 'd3')!.tags.sort()).toEqual(['brand-new', 'review']);
+    opened.destroy();
+  });
+
+  it('the file\'s shape is kept: a members map stays a map', async () => {
+    const server = endpoint({ d1: ['a'], d2: [] });
+    const opened = await (await make()).open(el(), { env: { fetch: server.fetch }, codec });
+    opened.model.dispatch('select', { ids: ['d2'] });
+    opened.model.dispatch('toggle-tag', { group: 'a' });
+    await opened.flush();
+    expect(Array.isArray(server.stored())).toBe(false);
+    opened.destroy();
+  });
+
+  it('a file that reads only with warnings (a repeated id) is not opened for editing', async () => {
+    const server = endpoint([{ id: 'x', e: 1, tags: ['a'] }, { id: 'x', e: 2, f: 3, tags: ['b'] }]);
+    const errors: Error[] = [];
+    const opened = await (await make()).open(el(), { env: { fetch: server.fetch }, codec, onError: (e) => errors.push(e) });
+    expect(opened.readOnly).toBe(true);
+    expect(errors[0]!.message).toMatch(/only with warnings/);
+    opened.destroy();
+  });
 });
