@@ -8,4 +8,4 @@ Everything in it is polytag's own (`readText`, `polytag()`, the backend catalog,
 
 Importing into a backend that already holds data shows the plan (create, update, leave, differ) first and writes only on request. "Share this setup" gives a link whose fragment carries the choices (sample, format, grammar, backend, view, export shape), never pasted data or a credential.
 
-A zip or a folder can be uploaded: its data files are listed (a zip is read defensively: only data files are inflated, unsafe paths skipped, entry count and sizes capped) and one is read as the data. Not yet (tracked on #5): the event log beside the backend's contents, and reading a whole folder (one file per item) as one collection.
+A zip or a folder can be uploaded: its data files are listed (a zip is read defensively: only data files are inflated, unsafe paths skipped, entry count and sizes capped) and one is read as the data. "What the backend did" lists the reads, writes and requests made for a stored backend (where, never the content, a URL's query or a header). Not yet (tracked on #5): reading a whole folder (one file per item) as one collection.

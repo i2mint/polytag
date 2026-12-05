@@ -244,3 +244,24 @@ describe('playground: a zip or a folder', () => {
     app.destroy();
   });
 });
+
+describe('playground: the backend event log', () => {
+  it('shows what a stored backend was asked to do, and says nothing for the in-memory one', async () => {
+    const { root, app } = await mount();
+    expect(root.querySelector('#h-log')).toBeNull();
+    const sel = root.querySelector<HTMLSelectElement>('#backend-name')!;
+    sel.value = 'localStorage';
+    sel.dispatchEvent(new Event('change'));
+    await settle();
+    const key = root.querySelector<HTMLInputElement>('#bk-storageKey')!;
+    key.value = 'log-test';
+    key.dispatchEvent(new Event('change'));
+    await settle();
+    await app.ready();
+    const log = root.querySelector('[aria-label="Backend events"]')!;
+    expect(log.textContent).toMatch(/read .*: /);
+    root.querySelector<HTMLButtonElement>('.event-log button')!.click();
+    expect(root.querySelector('.event-log')!.textContent).toMatch(/Nothing yet/);
+    app.destroy();
+  });
+});
