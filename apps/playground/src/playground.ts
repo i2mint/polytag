@@ -7,7 +7,7 @@
  *
  * `mountPlayground(root)` is the whole app (so a test can run it in a DOM); `main.ts` calls it.
  */
-import { createGrammarRegistry, exportChoices, polytag, readText, writeText, type PolytagApp, type ReadResult } from 'polytag';
+import { applySeedImport, createGrammarRegistry, exportChoices, planSeedImport, polytag, readText, writeText, type CollectionSeed, type PolytagApp, type ReadResult } from 'polytag';
 import { GAP_MESSAGES } from 'polytag/views';
 import { createBackend, defaultBackends, listBackends, type BackendDescriptor, type BackendEnv } from 'polytag/backends';
 import { createFormatRegistry } from 'polytag/formats';
@@ -83,6 +83,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   const dataBox = h('section', { 'aria-labelledby': 'h-data' });
   const readBox = h('section', { 'aria-labelledby': 'h-read' });
   const backendBox = h('section', { 'aria-labelledby': 'h-backend' });
+  const importBox = h('div', { class: 'import-plan', 'aria-label': 'Import plan' });
   const viewBox = h('section', { 'aria-labelledby': 'h-view' });
   const liveBox = h('div', { class: 'live', 'aria-label': 'The live view' });
   const exportBox = h('section', { 'aria-labelledby': 'h-export' });
@@ -93,6 +94,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     dataBox,
     readBox,
     backendBox,
+    importBox,
     viewBox,
     h('section', { 'aria-labelledby': 'h-live' }, h('h2', { id: 'h-live' }, '5. Try it'), liveBox),
     exportBox,
@@ -189,6 +191,38 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     );
   }
 
+  // ---- 3b. the import plan: before anything is written into a backend that already holds data ----
+  const isCollection = (x: unknown): x is CollectionSeed => {
+    const o = x as { records?: unknown; spaces?: unknown } | null;
+    return typeof o === 'object' && o !== null && Array.isArray(o.records) && typeof o.spaces === 'object' && o.spaces !== null;
+  };
+  /** Show what importing the data would do to what the backend holds, and offer to do it. */
+  function drawImportPlan(incoming: CollectionSeed, stored: unknown): void {
+    if (!isCollection(stored) || stored.records.length === 0) return fill(importBox);
+    const plan = planSeedImport(stored, incoming);
+    const { create, update, skip, conflict } = plan.summary;
+    if (create + update + conflict === 0) return fill(importBox, h('p', { class: 'ok' }, `The backend already holds ${stored.records.length} items, and your data adds nothing to them.`));
+    let policy: 'skip' | 'update' = 'skip';
+    const go = h('button', { type: 'button' }, 'Import into the backend');
+    go.addEventListener('click', pending(go, async () => {
+      const done = applySeedImport(stored, plan, { resolve: policy });
+      if (!done.ok) { status.textContent = 'Some conflicts are not settled.'; return; }
+      const store = await createBackend(catalog, state.backend, state.backendOptions, env);
+      await store.load(); // so the write is checked against what is there now
+      await store.save(done.seed);
+      status.textContent = `Imported: ${create} created, ${policy === 'update' ? update + conflict : 0} updated.`;
+      schedule(0);
+    }));
+    const details = [...Object.entries(plan.spaces)].flatMap(([space, p]) => [...p.nodes, ...p.edges].filter((e) => e.action !== 'skip').slice(0, 20).map((e) => h('li', { 'data-action': e.action }, `${space}: ${e.action} ${e.id}${e.changes ? ` (${e.changes.join(', ')})` : ''}`)));
+    fill(importBox,
+      h('h3', {}, 'Import plan'),
+      h('p', { role: 'status' }, `The backend already holds ${stored.records.length} items. Importing your data would: create ${create}, update ${update}, leave ${skip} as they are${conflict ? `, and ${conflict} differ from what is there` : ''}. Nothing is written until you import.`),
+      h('ul', { class: 'plan', 'aria-label': 'What would change' }, ...details),
+      conflict ? select('Where they differ', policy, [['skip', 'Keep what the backend has'], ['update', 'Take what you pasted']], (v) => { policy = v as 'skip' | 'update'; }, 'import-policy') : null,
+      go,
+    );
+  }
+
   // ---- 4. view menu -------------------------------------------------------------------------
   function drawViews(app: PolytagApp): void {
     fill(viewBox, 
@@ -254,7 +288,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
       current = undefined;
       fill(liveBox, );
       if (!read.ok || !read.format || !read.grammar) {
-        for (const b of [viewBox, exportBox, codeBox]) fill(b);
+        for (const b of [viewBox, exportBox, codeBox, importBox]) fill(b);
         status.textContent = 'Fix the problems above to continue.';
         return;
       }
@@ -264,7 +298,9 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
       drawViews(app);
       drawCode(app);
       await drawExport(read);
-      await createBackend(catalog, state.backend, state.backendOptions, env); // a bad option form says so here, not in the view
+      const store = await createBackend(catalog, state.backend, state.backendOptions, env); // a bad option form says so here, not in the view
+      if (state.backend === 'inMemory') fill(importBox);
+      else drawImportPlan(app.collection, await store.load().catch(() => undefined));
       current = state.backend === 'inMemory' ? app.mount(liveBox) : await app.open(liveBox);
       status.textContent = `Read as ${read.format} / ${read.grammar}.`;
     } catch (e) {
