@@ -6,4 +6,6 @@ The flow, top to bottom: paste text or upload a file (or pick a sample), see the
 
 Everything in it is polytag's own (`readText`, `polytag()`, the backend catalog, `availableViews`, `exportChoices`, `writeText`, `app.toCode()`); `src/playground.ts` is only composition and DOM, and `tests/playground.test.ts` runs the whole app in jsdom. Sample data is in `src/samples.ts` (fixtures); user data stays in the browser.
 
-Not yet (tracked on #5): the import plan shown before writing into a non-empty backend, the share link, folder and zip upload, and the event log beside the backend's contents.
+Importing into a backend that already holds data shows the plan (create, update, leave, differ) first and writes only on request. "Share this setup" gives a link whose fragment carries the choices (sample, format, grammar, backend, view, export shape), never pasted data or a credential.
+
+Not yet (tracked on #5): folder and zip upload, and the event log beside the backend's contents.

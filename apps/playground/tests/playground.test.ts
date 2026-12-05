@@ -3,11 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { mountPlayground } from '../src/playground.js';
 import { SAMPLES } from '../src/samples.js';
 
-const mount = async (text?: string) => {
+const mount = async (text?: string, url?: string) => {
   document.body.replaceChildren(); // ids are unique per document: a root left by an earlier test would shadow this one
   const root = document.createElement('main');
   document.body.append(root);
-  const app = mountPlayground(root, { debounceMs: 0, env: { storage: window.localStorage } });
+  const app = mountPlayground(root, { debounceMs: 0, env: { storage: window.localStorage, fetch: (async () => ({ status: 404, ok: false, text: async () => '' })) as never }, ...(url ? { url } : {}) });
   await app.ready();
   if (text !== undefined) {
     const area = root.querySelector<HTMLTextAreaElement>('#data-text')!;
@@ -150,6 +150,52 @@ describe('playground', () => {
     await settle();
     expect(window.localStorage.getItem(key)).toBe(elsewhere); // not overwritten
     expect(root.querySelector('.status')!.textContent).toMatch(/Not imported: .*changed elsewhere/);
+    app.destroy();
+  });
+
+  it('the share link carries the choices, not the pasted data and no backend option; opening it restores them', async () => {
+    const { root, app } = await mount();
+    const sel = root.querySelector<HTMLSelectElement>('#backend-name')!;
+    sel.value = 'http';
+    sel.dispatchEvent(new Event('change'));
+    await settle();
+    const url = root.querySelector<HTMLInputElement>('#bk-url')!;
+    url.value = 'https://example.org/secret-place';
+    url.dispatchEvent(new Event('change'));
+    await settle();
+    await app.ready();
+    const link = root.querySelector<HTMLInputElement>('#share-link')!.value;
+    expect(link).toContain('#ptpg=');
+    expect(decodeURIComponent(link)).not.toContain('secret-place');
+    expect(root.querySelector('#h-share')!.parentElement!.textContent).toMatch(/Backend options you typed .* are not in the link/);
+    app.destroy();
+    const typed = await mount('[{"id":"private-thing","tags":["t"]}]');
+    expect(typed.root.querySelector<HTMLInputElement>('#share-link')!.value).not.toContain('private-thing');
+    expect(typed.root.querySelector('#h-share ~ p')!.textContent).toMatch(/not your data/);
+    typed.app.destroy();
+    // a link names a view and an export shape: those are restored; the backend it names is not opened for the person
+    const { shareLink } = await import('../src/share.js');
+    const made = shareLink({ sample: 'members-yaml', view: 'faceted', exportFormat: 'yaml', backend: 'localStorage' }, 'https://example.org/p/').url;
+    const opened = await mount(undefined, made);
+    expect(opened.root.querySelector<HTMLSelectElement>('#export-format')!.value).toBe('yaml');
+    expect(opened.root.querySelector('.menu [aria-pressed="true"]')!.textContent).toMatch(/Faceted/);
+    expect(opened.root.querySelector<HTMLSelectElement>('#backend-name')!.value).toBe('inMemory');
+    expect(opened.root.querySelector('.status')!.textContent).toMatch(/Not used from the link: backend "localStorage" \(a link never opens stored data/);
+    opened.app.destroy();
+  });
+
+  it('a link that names what this data cannot use never locks the page: the default view and export come back, with a note', async () => {
+    const { shareLink } = await import('../src/share.js');
+    const url = shareLink({ sample: 'no-such-sample', format: 'no-such-format', view: 'board', exportFormat: 'csv', exportGrammar: 'nested' }, 'https://example.org/p/').url;
+    const { root, app } = await mount(undefined, url);
+    const status = root.querySelector('.status')!.textContent!;
+    expect(status).toMatch(/Read as json/);
+    expect(status).toMatch(/The view "board" is not available for this data; showing the default/);
+    expect(status).toMatch(/Not used from the link: sample "no-such-sample"; format "no-such-format"/);
+    expect(root.querySelector('.menu')).not.toBeNull();
+    expect(root.querySelector('#h-export')).not.toBeNull();
+    expect(root.querySelector('.live')!.children.length).toBeGreaterThan(0);
+    expect(root.querySelector<HTMLSelectElement>('#export-grammar')!.value).toBe('best'); // csv cannot hold 'nested': not kept
     app.destroy();
   });
 });
