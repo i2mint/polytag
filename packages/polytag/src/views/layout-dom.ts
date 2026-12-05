@@ -37,6 +37,12 @@ export interface RenderLayoutOptions<R extends object = Record<string, unknown>>
   readonly newRecord?: (title: string) => Partial<R>;
   /** The calendar layout: `anchor` is a time (ms) in the month or week first shown. Default: the newest dated item, else now. */
   readonly calendar?: { readonly anchor?: number };
+  /**
+   * The table, list and cards draw this many rows, then a "Show more" button adds as many again
+   * (a view of thousands of items stays quick to draw). Selection and "select all matching" act on
+   * every item in scope, shown or not, and say how many. Default 500.
+   */
+  readonly maxRows?: number;
 }
 
 export interface LayoutHandle {
@@ -45,6 +51,9 @@ export interface LayoutHandle {
 
 /** The commands the layout gives a button; the rest need an argument (a group, a tag, text) a shell supplies. */
 export const LAYOUT_COMMANDS = ['select-all', 'clear-selection', 'create-item', 'remove-from-scope', 'delete', 'revert'] as const;
+
+/** Rows drawn by the table, list and cards before "Show more". */
+const DEFAULT_MAX_ROWS = 500;
 
 const mounted = new WeakMap<Element, LayoutHandle>();
 
@@ -105,6 +114,8 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
   mounted.get(el)?.destroy();
   const doc = el.ownerDocument;
   const maxChips = options.maxChips ?? 3;
+  const pageRows = Math.max(1, Math.floor(options.maxRows ?? DEFAULT_MAX_ROWS));
+  let shownRows = pageRows; // grown by "Show more", for the table, list and cards
   const newRecord = options.newRecord ?? ((title: string) => ({ title }) as unknown as Partial<R>);
   let alive = true;
   const instance = ++instances;
@@ -135,7 +146,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
   // the calendar's period, announced when it changes (its own region: the other carries the selection)
   const periodLive = make('div', { role: 'status', 'aria-live': 'polite', 'data-calendar-live': '', style: 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)' });
   const bar = make('div', { role: 'group', 'aria-label': 'Selection and item commands', 'data-toolbar': '' });
-  const header = make('input', { type: 'checkbox', 'data-select-header': '', 'aria-label': 'Select all shown' });
+  const header = make('input', { type: 'checkbox', 'data-select-header': '', 'aria-label': 'Select all items in scope' });
   const titleInput = make('input', { type: 'text', 'data-new-title': '', 'aria-label': 'Title of the new item', placeholder: 'New item title' });
   const buttons = make('span', { 'data-commands': '' });
   const messagesEl = make('div', { role: 'alert', 'data-messages': '' });
@@ -157,6 +168,13 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
   };
   // a checkbox inside a collapsed year cannot take focus: leave it out of the keys and the tab stop
   const boxes = (): HTMLInputElement[] => [...content.querySelectorAll<HTMLInputElement>('input[data-row-select]')].filter((b) => !b.closest('details:not([open])'));
+
+  /** The "Showing N of M" line and the button that draws more, when rows are held back. */
+  const moreOf = (total: number): HTMLElement[] => {
+    if (total <= shownRows) return [];
+    const more = make('button', { type: 'button', 'data-show-more': '' }, `Show ${Math.min(pageRows, total - shownRows)} more`);
+    return [make('p', { 'data-rows-shown': '' }, `Showing ${shownRows} of ${total}`), more];
+  };
 
   const enabled = (id: string): boolean => model.commands().some((c) => c.id === id && c.enabled);
 
@@ -221,7 +239,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     const tl = layout === 'timeline' || layout === 'calendar' ? model.timeline() : undefined;
     const cal = layout === 'calendar' && tl ? calendarPeriod(model.view.layout.kind === 'calendar' ? model.view.layout.range : 'month', tl.entries) : undefined;
     const dateKey = tl ? `${cal ? `${cal.start}:${cal.range}|` : ''}${tl.entries.map((e) => `${e.id}:${e.start}:${e.end}:${e.precision}:${e.approximate}:${e.relativeTo ?? ''}`).join(',')}|${tl.undated.map((u) => `${u.id}:${u.reason}`).join(',')}` : '';
-    const key = `${layout}|${dateKey}|${tri ? `${tri.problem ?? ''}|${tri.current?.id ?? ''}\u0000${tri.current?.label ?? ''}|${tri.remaining}|${tri.done}|${model.commands().find((c) => c.id === 'revert')?.enabled}` : ''}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
+    const key = `${layout}|${layout === 'table' || layout === 'list' || layout === 'cards' ? shownRows : ''}|${dateKey}|${tri ? `${tri.problem ?? ''}|${tri.current?.id ?? ''}\u0000${tri.current?.label ?? ''}|${tri.remaining}|${tri.done}|${model.commands().find((c) => c.id === 'revert')?.enabled}` : ''}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
     const active = doc.activeElement;
     const focusAttr = active && content.contains(active) ? (['data-triage-assign', 'data-triage-skip', 'data-move-to', 'data-calendar-prev', 'data-calendar-next'] as const).map((a) => [a, active.getAttribute(a)] as const).find(([, v]) => v !== null) : undefined;
     const focusId = active && content.contains(active) ? active.getAttribute('data-row-select') : null;
@@ -417,7 +435,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
         for (const h of ['Select', 'Item', 'Tags']) hr.append(make('th', { scope: 'col' }, h));
         head.append(hr);
         const body = make('tbody');
-        for (const row of rows) {
+        for (const row of rows.slice(0, shownRows)) {
           const tr = make('tr', { 'data-id': row.id });
           const c1 = make('td');
           c1.append(checkbox(row));
@@ -427,15 +445,15 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
           body.append(tr);
         }
         table.append(head, body);
-        content.replaceChildren(table);
+        content.replaceChildren(table, ...moreOf(rows.length));
       } else {
         const list = make('ul', layout === 'cards' ? { 'data-layout-cards': '' } : { 'data-layout-list': '' });
-        for (const row of rows) {
+        for (const row of rows.slice(0, shownRows)) {
           const li = make('li', { 'data-id': row.id });
           li.append(checkbox(row), make('span', { 'data-title': '' }, row.label), chips(row));
           list.append(li);
         }
-        content.replaceChildren(list);
+        content.replaceChildren(list, ...moreOf(rows.length));
       }
     }
     // selection state, in place (a card may be on the board more than once)
@@ -500,6 +518,13 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
         // the buttons were replaced with the page: keep the focus where the user pressed
         content.querySelector<HTMLElement>(dir > 0 ? '[data-calendar-next]' : '[data-calendar-prev]')?.focus();
       }
+      return;
+    }
+    if (target.closest('button[data-show-more]')) {
+      const before = boxes().length;
+      shownRows += pageRows;
+      draw();
+      (boxes()[before] ?? boxes().at(-1))?.focus(); // the first row that was held back
       return;
     }
     const box = target.closest('input[data-row-select]');
