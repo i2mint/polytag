@@ -3,7 +3,7 @@
   "./tagged": { "source": "src/tagged.ts", "tagAware": true },
   "./vanilla": { "source": "src/vanilla.ts", "tagAware": true },
   "./formats": { "source": "src/formats/index.ts", "tests": ["tests/formats.test.ts"] },
-  "./backends": { "source": "src/backends/index.ts", "tests": ["tests/backends.test.ts", "tests/registry.test.ts", "tests/backend-catalog.test.ts", "tests/content-backends.test.ts"] },
+  "./backends": { "source": "src/backends/index.ts", "tests": ["tests/backends.test.ts", "tests/registry.test.ts", "tests/backend-catalog.test.ts", "tests/content-backends.test.ts", "tests/content-conformance.test.ts"] },
   "./providers": { "source": "src/providers/index.ts", "tests": ["tests/providers.test.ts"] },
   "./views": { "source": "src/views/index.ts", "tests": ["tests/views.test.ts", "tests/registry.test.ts", "tests/timeline.test.ts", "tests/view-contract.model.test.ts", "tests/saved-view-source.test.ts", "tests/view-model-review.test.ts", "tests/view-contract.async.test.ts", "tests/navigation.test.ts"], "unguardedTests": ["tests/row-cap.test.ts", "tests/calendar-layout.test.ts", "tests/shell.test.ts", "tests/saved-view-dom.test.ts", "tests/timeline-layout.test.ts", "tests/triage.test.ts", "tests/board.test.ts", "tests/view-contract.layout.test.ts", "tests/layout-review.test.ts", "tests/timeline-dom.test.ts", "tests/timeline-review.test.ts"] }
 }

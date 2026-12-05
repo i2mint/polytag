@@ -103,9 +103,188 @@ const inMemoryContent: ContentBackendDescriptor<Record<string, never>> = {
   },
 };
 
-/** A content catalog holding `inMemory`. Add zodal blob providers with `contentFromProviderDescriptor` (`polytag/providers`). */
+/**
+ * The part of `node:fs/promises` the `fs` content backend uses: bytes, directories and a hard link
+ * (pass `fs.promises`, which has all of it; `BackendEnv.fs` is typed for the document backend's narrower `FsLike`, so a fake of this one is cast).
+ */
+export interface FsBytesLike {
+  readFile(path: string): Promise<Uint8Array>;
+  writeFile(path: string, data: Uint8Array | string): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  mkdir(path: string, options: { recursive: true }): Promise<unknown>;
+  /** Makes `to` another name of `from`, failing with `EEXIST` when `to` exists: the atomic "only if absent". */
+  link(from: string, to: string): Promise<void>;
+  unlink(path: string): Promise<void>;
+  /** The size of a file; rejects with `ENOENT` when it is not there. */
+  stat(path: string): Promise<{ readonly size: number }>;
+}
+
+const isBytesFs = (fs: unknown): fs is FsBytesLike => {
+  const f = fs as Record<string, unknown> | undefined;
+  return !!f && ['readFile', 'writeFile', 'rename', 'mkdir', 'link', 'unlink', 'stat'].every((m) => typeof f[m] === 'function');
+};
+
+/** The longest segment written as it is: with the sidecar suffix it stays under the 255 bytes a file name may have. */
+const MAX_SEGMENT = 200;
+/** Names Windows reserves, with or without an extension. */
+const DEVICE_NAME = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/;
+
+/** A 64-bit-ish hash (two FNV-1a passes) in base 36: tells long names that share a prefix apart. */
+function shortHash(text: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    a = Math.imul(a ^ text.charCodeAt(i), 0x01000193) >>> 0;
+    b = Math.imul(b ^ text.charCodeAt(i), 0x85ebca6b) >>> 0;
+  }
+  return a.toString(36) + b.toString(36);
+}
+
+/**
+ * One path segment for an id or a field: percent-encoded, so no id can hold a separator, a `..`, a NUL or a drive
+ * letter; a leading or trailing `.` is encoded too (nothing collides with the store's own `.meta` and `.tmp-` names,
+ * and Windows keeps the name), a Windows device name loses its first letter to an escape, and a capital letter is
+ * written `^` and its lower case, so two ids differing only in case are two files on a case-insensitive file
+ * system. A name over 200 bytes is cut and given a hash of the whole, so it fits whatever follows it.
+ * (This covers the names; a link planted under the root is followed, the root being trusted.)
+ */
+function fsSegment(name: string): string {
+  if (name === '') throw new Error('an id and a field must not be empty');
+  const encoded = encodeURIComponent(name)
+    .replace(/[*!'()]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+    .split(/(%[0-9A-F]{2})/)
+    .map((part, i) => (i % 2 ? part : part.replace(/[A-Z]/g, (c) => `^${c.toLowerCase()}`)))
+    .join('');
+  const hex = (c: string) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`;
+  let out = encoded.replace(/^\./, '%2E').replace(/\.$/, '%2E');
+  if (DEVICE_NAME.test(out)) out = hex(out[0]!) + out.slice(1);
+  return out.length <= MAX_SEGMENT ? out : `${out.slice(0, 120).replace(/%[0-9A-F]?$/, '')}~${shortHash(name)}`;
+}
+
+const fsContentOptions = z.strictObject({
+  root: z.string().min(1).max(4096).refine((p) => !p.includes('\0'), 'root must not contain a NUL character'),
+  /** Answer `getUrl` with a `file:` URL (the root must be absolute). Default: `null`, the caller's choice. */
+  fileUrls: z.boolean().optional(),
+});
+
+const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
+  name: 'fs',
+  label: 'A folder of files (Node; one file per record id and field, with a sidecar of what it is)',
+  runtimes: ['node'],
+  fields: [
+    { name: 'root', label: 'Folder', type: 'string', required: true },
+    { name: 'fileUrls', label: 'Give file: URLs (the folder must be absolute)', type: 'boolean', required: false },
+  ],
+  supports: (env) => isBytesFs(env.fs),
+  parse: (o) => {
+    const r = fsContentOptions.safeParse(o ?? {});
+    if (!r.success) throw new Error(`fs: ${r.error.issues.map((i) => `${i.path.join('.') || '(options)'}: ${i.message}`).join('; ')}`);
+    return r.data;
+  },
+  create: async ({ root, fileUrls }, env) => {
+    const fs = env.fs;
+    if (!isBytesFs(fs)) throw new Error('the fs content backend is not available here (no file system with mkdir, link, unlink and stat)');
+    const base = root.replace(/[\\/]+$/, '');
+    const dirOf = (id: string) => `${base}/${fsSegment(id)}`;
+    const fileOf = (id: string, field: string) => `${dirOf(id)}/${fsSegment(field)}`;
+    const metaOf = (id: string, field: string) => `${dirOf(id)}/.meta/${fsSegment(field)}.json`;
+    const enoent = (e: unknown) => (e as { code?: string } | null)?.code === 'ENOENT';
+    let counter = 0;
+    const temp = (path: string) => `${path.slice(0, path.lastIndexOf('/'))}/.tmp-${Date.now().toString(36)}-${(counter++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const bytesOf = async (content: unknown): Promise<Uint8Array> => {
+      if (typeof content === 'string') return new TextEncoder().encode(content);
+      if (content instanceof ArrayBuffer) return new Uint8Array(content);
+      if (ArrayBuffer.isView(content)) return new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
+      if (typeof Blob !== 'undefined' && content instanceof Blob) return new Uint8Array(await content.arrayBuffer());
+      throw new Error('fs content must be a string, bytes (an ArrayBuffer or a typed array) or a Blob; a stream is not: read it first');
+    };
+    /** Write beside, then move into place: a reader sees the old file or the new one, never half of one. */
+    const putFile = async (path: string, data: Uint8Array | string, onlyIfAbsent: boolean): Promise<boolean> => {
+      const tmp = temp(path);
+      try {
+        await fs.writeFile(tmp, data);
+        if (onlyIfAbsent) {
+          try {
+            await fs.link(tmp, path);
+          } catch (error) {
+            if ((error as { code?: string } | null)?.code === 'EEXIST') return false;
+            throw error;
+          }
+          await fs.unlink(tmp);
+          return true;
+        }
+        await fs.rename(tmp, path);
+        return true;
+      } catch (error) {
+        const code = (error as { code?: string } | null)?.code;
+        throw Object.assign(new Error(`fs content backend: cannot write ${JSON.stringify(path)}: ${error instanceof Error ? error.message : String(error)}`, { cause: error }), code ? { code } : {});
+      } finally {
+        await fs.unlink(tmp).catch(() => {}); // best effort: no stray temp file (after a rename it is already gone)
+      }
+    };
+    const head = async (id: string, field: string): Promise<ContentRef | null> => {
+      let size: number;
+      try {
+        size = (await fs.stat(fileOf(id, field))).size;
+      } catch (error) {
+        if (enoent(error)) return null;
+        throw error;
+      }
+      let sidecar: Partial<ContentRef> = {};
+      try {
+        sidecar = JSON.parse(new TextDecoder().decode(await fs.readFile(metaOf(id, field)))) as Partial<ContentRef>;
+      } catch {
+        // no sidecar (a write that stopped between the two files): what the file itself says
+      }
+      // a sidecar of an older write (a crash between the two files) must not speak for these bytes: it counts only when it knows this size
+      const mine = sidecar.size === size ? sidecar : {};
+      return { _tag: 'ContentRef', itemId: id, field, ...(mine.mimeType ? { mimeType: mine.mimeType } : {}), size, ...(mine.hash ? { hash: mine.hash } : {}) };
+    };
+    /** After losing an `ifAbsent` race: the winner's sidecar follows its content, so give it a moment. */
+    const settledHead = async (id: string, field: string): Promise<ContentRef> => {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        try {
+          await fs.stat(metaOf(id, field));
+          break;
+        } catch {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+      }
+      const ref = await head(id, field);
+      if (!ref) throw new Error(`fs content backend: ${JSON.stringify(id)} field ${JSON.stringify(field)} disappeared while being written`);
+      return ref;
+    };
+    return {
+      async setContent(id, field, content, init = {}) {
+        const data = await bytesOf(content);
+        await fs.mkdir(`${dirOf(id)}/.meta`, { recursive: true });
+        const mimeType = init.mimeType ?? (typeof Blob !== 'undefined' && content instanceof Blob && content.type ? content.type : typeof content === 'string' ? 'text/plain' : undefined);
+        const wrote = await putFile(fileOf(id, field), data, init.ifAbsent === true);
+        if (!wrote) return settledHead(id, field); // there already: what is stored stays
+        await putFile(metaOf(id, field), JSON.stringify({ size: data.byteLength, ...(mimeType ? { mimeType } : {}), ...(init.hash ? { hash: init.hash } : {}) }), false);
+        return { _tag: 'ContentRef', itemId: id, field, ...(mimeType ? { mimeType } : {}), size: data.byteLength, ...(init.hash ? { hash: init.hash } : {}) };
+      },
+      async getContent(id, field) {
+        try {
+          return new Uint8Array(await fs.readFile(fileOf(id, field))); // plain bytes, not a pooled Buffer
+        } catch (error) {
+          if (enoent(error)) throw new Error(`no content stored for ${JSON.stringify(id)}, field ${JSON.stringify(field)}`);
+          throw error;
+        }
+      },
+      headContent: head,
+      async getUrl(id, field) {
+        if (!fileUrls || !base.startsWith('/')) return null;
+        return (await head(id, field)) ? `file://${fileOf(id, field).split('/').map(encodeURIComponent).join('/')}` : null;
+      },
+    };
+  },
+};
+
+/** A content catalog holding `inMemory` and `fs` (Node). Add zodal blob providers with `contentFromProviderDescriptor` (`polytag/providers`). */
 export function defaultContentBackends(): Registry<ContentBackendDescriptor<any>> {
   const catalog = createRegistry<ContentBackendDescriptor<any>>((d) => d.name, { kind: 'content backend' });
   catalog.register(inMemoryContent);
+  catalog.register(fsContent);
   return catalog;
 }
