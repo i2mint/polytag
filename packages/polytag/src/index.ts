@@ -106,7 +106,7 @@ export {
   nodeHash,
   planImport,
 } from './import-plan.js';
-export { type ApplySeedResult, type SeedImportOptions, type SeedImportPlan, applySeedImport, planSeedImport } from './seed-import.js';
+export { type ApplySeedResult, type SeedImportPlan, applySeedImport, planSeedImport } from './seed-import.js';
 export { type ExportScope, type ScopeOptions, scopeSpace } from './scope.js';
 export { type CollectionSeed, type SeedOptions, fromCollectionSeed, toCollectionSeed } from './collection-seed.js';
 export { type CapabilitiesOptions, capabilitiesOf } from './capabilities.js';

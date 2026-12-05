@@ -12,10 +12,9 @@ const B = JSON.stringify([{ id: 'a', label: 'Alpha!', tags: ['x', 'y'] }, { id: 
 describe('importing a whole collection into one that is not empty', () => {
   it('plans per space: what is new, what is the same, what changed (a conflict until settled)', async () => {
     const plan = planSeedImport(await seedOf(A), await seedOf(B));
-    expect(plan.summary.create).toBeGreaterThan(0);
-    expect(plan.summary.conflict).toBe(1); // a's label differs
-    expect(plan.spaces.groups!.nodes.find((n) => n.id === 'c')).toMatchObject({ action: 'create' });
-    expect(plan.spaces.groups!.nodes.find((n) => n.id === 'a')).toMatchObject({ action: 'conflict', changes: ['label'] });
+    expect(plan.records.nodes.find((n) => n.id === 'c')).toMatchObject({ action: 'create' });
+    expect(plan.records.nodes.find((n) => n.id === 'a')).toMatchObject({ action: 'conflict', changes: ['label'] });
+    expect(plan.summary.conflict).toBe(1); // a's label, counted once however many spaces there are
   });
 
   it('refuses while a conflict is open; resolved, it keeps what the incoming data lacks and adds what is new', async () => {
@@ -40,5 +39,34 @@ describe('importing a whole collection into one that is not empty', () => {
     const empty: CollectionSeed = { records: [], spaces: {} };
     const fresh = applySeedImport(empty, planSeedImport(empty, await seedOf(A)));
     expect(fresh.ok && fresh.seed.records.map((r) => r.id)).toEqual(['a', 'b']);
+  });
+});
+
+describe('the plan, reviewed', () => {
+  const multi = (label: string, extra: Record<string, { nodes: { id: string }[]; edges: never[] }> = {}): CollectionSeed => ({
+    records: [{ id: 'a', label }, { id: 'c', label: 'C' }],
+    spaces: { groups: { nodes: [{ id: 'a' }, { id: 'c' }], edges: [] }, folders: { nodes: [], edges: [] }, ...extra },
+  });
+
+  it('an item is planned once, and a space is not given the items it never had', () => {
+    const plan = planSeedImport(multi('Alpha'), multi('Alpha!'));
+    expect(plan.summary).toMatchObject({ conflict: 1, create: 0 });
+    const done = applySeedImport(multi('Alpha'), plan, { resolve: 'update' });
+    expect(done.ok && done.seed.spaces.folders!.nodes).toEqual([]);
+    expect(done.ok && done.seed.records.find((r) => r.id === 'a')!.label).toBe('Alpha!');
+  });
+
+  it('spaces named like Object.prototype members are plain names', () => {
+    const odd = (): CollectionSeed => ({ records: [{ id: 'a' }], spaces: Object.fromEntries([['constructor', { nodes: [{ id: 'a' }, { id: 'g' }], edges: [] }], ['__proto__', { nodes: [{ id: 'a' }], edges: [] }]]) as never });
+    const plan = planSeedImport({ records: [], spaces: {} }, odd());
+    const done = applySeedImport({ records: [], spaces: {} }, plan);
+    expect(done.ok && Object.keys(done.seed.spaces).sort()).toEqual(['__proto__', 'constructor']);
+  });
+
+  it('an item and a group with one id are not mixed: the item keeps its content, the group its own', () => {
+    const existing: CollectionSeed = { records: [{ id: 'x', label: 'rec x' }], spaces: { groups: { nodes: [{ id: 'x' }, { id: 'g' }], edges: [] } } };
+    const incoming: CollectionSeed = { records: [], spaces: { groups: { nodes: [{ id: 'x', label: 'Group X' }], edges: [] } } };
+    const done = applySeedImport(existing, planSeedImport(existing, incoming), { resolve: 'update' });
+    expect(done.ok && done.seed.records[0]!.label).toBe('rec x');
   });
 });

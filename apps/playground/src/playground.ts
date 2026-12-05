@@ -9,7 +9,7 @@
  */
 import { applySeedImport, createGrammarRegistry, exportChoices, planSeedImport, polytag, readText, writeText, type CollectionSeed, type PolytagApp, type ReadResult } from 'polytag';
 import { GAP_MESSAGES } from 'polytag/views';
-import { createBackend, defaultBackends, listBackends, type BackendDescriptor, type BackendEnv } from 'polytag/backends';
+import { createBackend, defaultBackends, listBackends, type BackendDescriptor, type BackendEnv, type DocumentStore } from 'polytag/backends';
 import { createFormatRegistry } from 'polytag/formats';
 import { SAMPLES } from './samples.js';
 
@@ -53,12 +53,13 @@ const fill = (el: Element, ...children: Child[]): void => el.replaceChildren(...
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** Run `fn`, marking `button` pending (and ignoring repeats) until it settles: the acknowledgement is at once, on the button. */
-function pending(button: HTMLElement, fn: () => Promise<void> | void): () => void {
+function pending(button: HTMLElement, fn: () => Promise<void> | void, onError: (e: unknown) => void = () => {}): () => void {
   return () => {
     if (button.getAttribute('aria-busy') === 'true') return;
     button.setAttribute('aria-busy', 'true');
     Promise.resolve()
       .then(fn)
+      .catch(onError)
       .finally(() => button.removeAttribute('aria-busy'));
   };
 }
@@ -83,7 +84,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   const dataBox = h('section', { 'aria-labelledby': 'h-data' });
   const readBox = h('section', { 'aria-labelledby': 'h-read' });
   const backendBox = h('section', { 'aria-labelledby': 'h-backend' });
-  const importBox = h('div', { class: 'import-plan', 'aria-label': 'Import plan' });
+  const importBox = h('section', { class: 'import-plan', 'aria-labelledby': 'h-import' });
   const viewBox = h('section', { 'aria-labelledby': 'h-view' });
   const liveBox = h('div', { class: 'live', 'aria-label': 'The live view' });
   const exportBox = h('section', { 'aria-labelledby': 'h-export' });
@@ -196,28 +197,38 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     const o = x as { records?: unknown; spaces?: unknown } | null;
     return typeof o === 'object' && o !== null && Array.isArray(o.records) && typeof o.spaces === 'object' && o.spaces !== null;
   };
-  /** Show what importing the data would do to what the backend holds, and offer to do it. */
-  function drawImportPlan(incoming: CollectionSeed, stored: unknown): void {
-    if (!isCollection(stored) || stored.records.length === 0) return fill(importBox);
+  /** What the backend holds is something to plan against: items, or any group structure. */
+  const holdsData = (c: CollectionSeed): boolean => c.records.length > 0 || Object.values(c.spaces).some((s) => Array.isArray(s?.nodes) && s.nodes.length > 0);
+  /**
+   * Show what importing the data would do to what the backend holds, and offer to do it. `store` is
+   * the store instance that loaded `stored`: it saves too, so a change made since is refused, not overwritten.
+   */
+  function drawImportPlan(incoming: CollectionSeed, stored: unknown, store: DocumentStore): void {
+    if (!isCollection(stored) || !holdsData(stored)) return fill(importBox);
+    const heading2 = h('h3', { id: 'h-import' }, 'Import plan');
     const plan = planSeedImport(stored, incoming);
     const { create, update, skip, conflict } = plan.summary;
-    if (create + update + conflict === 0) return fill(importBox, h('p', { class: 'ok' }, `The backend already holds ${stored.records.length} items, and your data adds nothing to them.`));
+    const holds = `The backend already holds ${stored.records.length} items.`;
+    if (create + update + conflict === 0) return fill(importBox, heading2, h('p', { class: 'ok' }, `${holds} Your data adds nothing to them.`));
     let policy: 'skip' | 'update' = 'skip';
     const go = h('button', { type: 'button' }, 'Import into the backend');
+    const report = (e: unknown): void => { status.textContent = `Problem: ${message(e)}`; };
     go.addEventListener('click', pending(go, async () => {
-      const done = applySeedImport(stored, plan, { resolve: policy });
-      if (!done.ok) { status.textContent = 'Some conflicts are not settled.'; return; }
-      const store = await createBackend(catalog, state.backend, state.backendOptions, env);
-      await store.load(); // so the write is checked against what is there now
-      await store.save(done.seed);
-      status.textContent = `Imported: ${create} created, ${policy === 'update' ? update + conflict : 0} updated.`;
-      schedule(0);
-    }));
-    const details = [...Object.entries(plan.spaces)].flatMap(([space, p]) => [...p.nodes, ...p.edges].filter((e) => e.action !== 'skip').slice(0, 20).map((e) => h('li', { 'data-action': e.action }, `${space}: ${e.action} ${e.id}${e.changes ? ` (${e.changes.join(', ')})` : ''}`)));
+      try {
+        const done = applySeedImport(stored, plan, { resolve: policy });
+        if (!done.ok) { status.textContent = 'Some conflicts are not settled.'; return; }
+        await store.save(done.seed); // the store that read `stored`: someone else's change since is a conflict
+        status.textContent = `Imported: ${create} created, ${policy === 'update' ? update + conflict : 0} updated.`;
+        schedule(0);
+      } catch (e) {
+        status.textContent = `Not imported: ${message(e)}`; // the plan stays: change the data or the backend to plan again
+      }
+    }, report));
+    const changes = Object.entries({ items: plan.records, ...plan.spaces }).flatMap(([space, p]) => [...p.nodes, ...p.edges].filter((e) => e.action !== 'skip').map((e) => h('li', { 'data-action': e.action }, `${space}: ${e.action} ${e.id}${e.changes ? ` (${e.changes.join(', ')})` : ''}`)));
     fill(importBox,
-      h('h3', {}, 'Import plan'),
-      h('p', { role: 'status' }, `The backend already holds ${stored.records.length} items. Importing your data would: create ${create}, update ${update}, leave ${skip} as they are${conflict ? `, and ${conflict} differ from what is there` : ''}. Nothing is written until you import.`),
-      h('ul', { class: 'plan', 'aria-label': 'What would change' }, ...details),
+      heading2,
+      h('p', {}, `${holds} Importing your data would: create ${create}, update ${update}, leave ${skip} as they are${conflict ? `, and ${conflict} differ from what is there` : ''}. Nothing is written until you import.`),
+      h('ul', { class: 'plan', 'aria-label': 'What would change' }, ...changes.slice(0, 40), changes.length > 40 ? h('li', {}, `…and ${changes.length - 40} more`) : null),
       conflict ? select('Where they differ', policy, [['skip', 'Keep what the backend has'], ['update', 'Take what you pasted']], (v) => { policy = v as 'skip' | 'update'; }, 'import-policy') : null,
       go,
     );
@@ -246,7 +257,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     const summary = (c: (typeof choices)[number]): string => (c.loss.lossless ? 'lossless' : `loses ${c.loss.losses.filter((l) => l.severity !== 'encode').reduce((n, l) => n + l.count, 0)}`);
     const pre = h('pre', { class: 'out', tabindex: '0', 'aria-label': 'Exported text' }, out?.text ?? '');
     const copy = h('button', { type: 'button' }, 'Copy');
-    copy.addEventListener('click', pending(copy, async () => { await navigator.clipboard.writeText(out?.text ?? ''); status.textContent = 'Copied.'; }));
+    copy.addEventListener('click', pending(copy, async () => { await navigator.clipboard.writeText(out?.text ?? ''); status.textContent = 'Copied.'; }, (e) => { status.textContent = `Not copied: ${message(e)}`; }));
     const save = h('button', { type: 'button' }, 'Download');
     save.addEventListener('click', () => {
       const url = URL.createObjectURL(new Blob([out?.text ?? ''], { type: 'text/plain' }));
@@ -270,7 +281,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   function drawCode(app: PolytagApp): void {
     const code = app.toCode();
     const copy = h('button', { type: 'button' }, 'Copy code');
-    copy.addEventListener('click', pending(copy, async () => { await navigator.clipboard.writeText(code); status.textContent = 'Copied.'; }));
+    copy.addEventListener('click', pending(copy, async () => { await navigator.clipboard.writeText(code); status.textContent = 'Copied.'; }, (e) => { status.textContent = `Not copied: ${message(e)}`; }));
     fill(codeBox, heading('h-code', '7. The code'), h('p', {}, 'This reproduces what you configured (secrets become environment variables, never values).'), h('pre', { class: 'out', tabindex: '0' }, code), copy);
   }
 
@@ -300,7 +311,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
       await drawExport(read);
       const store = await createBackend(catalog, state.backend, state.backendOptions, env); // a bad option form says so here, not in the view
       if (state.backend === 'inMemory') fill(importBox);
-      else drawImportPlan(app.collection, await store.load().catch(() => undefined));
+      else drawImportPlan(app.collection, await store.load().catch(() => undefined), store);
       current = state.backend === 'inMemory' ? app.mount(liveBox) : await app.open(liveBox);
       status.textContent = `Read as ${read.format} / ${read.grammar}.`;
     } catch (e) {
