@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * `taggedPort(collection)` of `polytag/tagged` (i2mint/polytag#52, ADR 0004 §5): the view model over
  * zodal-groups' tagged collection. The 12-point contract runs over it with the contract's own dataset
@@ -8,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CollectionSeed } from '../src/collection-seed.js';
 import { polytag } from '../src/index.js';
-import { tagged, taggedPort } from '../src/tagged.js';
+import { mountTagged, tagged, taggedPort } from '../src/tagged.js';
 import { DEFAULT_VIEWS, createViewModel, viewFromLink, viewToLink, type ViewConfig } from '../src/views/index.js';
 import { type ContractDriver, describeViewContract } from './contract/view-contract.js';
 import { GROUPS, ITEMS } from './support/memory-port.js';
@@ -257,5 +258,88 @@ describe('taggedPort: second review regressions', () => {
     expect(r.ok).toBe(false);
     expect(r.succeeded.length).toBeGreaterThan(0);
     expect(r.inverse).toBeDefined();
+  });
+});
+
+describe('app.mount over a tagged port, and mountTagged (i2mint/polytag#68)', () => {
+  const fresh = async () => polytag({ data: { seed: structuredClone(SEED) }, spaces: { groups: { profile: 'polyhierarchy' } } });
+  const text = (el: Element) => el.textContent ?? '';
+  const told = (port: { subscribe?: (fn: (c?: any) => void) => () => void }) => {
+    const seen: unknown[] = [];
+    port.subscribe!((c) => seen.push(c));
+    return seen;
+  };
+
+  it('mount takes a port: the view, the collection and the port share one state, and destroy leaves the port alone', async () => {
+    const app = await fresh();
+    const collection = await tagged(app);
+    const port = await taggedPort(collection);
+    const el = document.createElement('div');
+    const mounted = app.mount(el, { port });
+    expect(mounted.port).toBe(port);
+    await mounted.model.dispatch('select', { ids: ['a'] });
+    await mounted.model.dispatch('tag-new', { name: 'Fresh' });
+    // the write went through the collection: a second view over the same port sees it
+    const second = createViewModel(port, lensOf('three-pane'));
+    expect(second.tagging().some((t) => t.label === 'Fresh')).toBe(true);
+    expect(mounted.toSeed().spaces.groups!.edges.some((e) => e.parent === 'fresh' && e.child === 'a')).toBe(true);
+    mounted.destroy();
+    expect(text(el)).toBe(''); // the view is gone
+    const seen = told(port);
+    await collection.tag(['b'], 'later'); // the port still listens: it is the caller's
+    await new Promise((r) => setTimeout(r, 30));
+    expect(seen.length).toBeGreaterThan(0);
+    port.dispose();
+  });
+
+  it('mountTagged builds the collection and the port, a write in the view is the collection\'s, and destroy stops the port it built', async () => {
+    const app = await fresh();
+    const m = await mountTagged(app, document.createElement('div'));
+    const before = m.model.items().length;
+    await m.model.dispatch('create-item', { record: { title: 'Brand new' } });
+    expect(m.model.items().length).toBe(before + 1);
+    expect(m.toSeed().records.some((r) => r.label === 'Brand new')).toBe(true);
+    const seen = told(m.port);
+    m.destroy();
+    await m.collection.tag(['b'], 'after');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen).toHaveLength(0); // disposed: it no longer tells anyone
+  });
+
+  it('mountTagged over a collection you hold shares state with it and leaves the collection alone on destroy', async () => {
+    const app = await fresh();
+    const collection = await tagged(app);
+    const m = await mountTagged(app, document.createElement('div'), { collection });
+    expect(m.collection).toBe(collection);
+    m.destroy();
+    const other = await taggedPort(collection);
+    const seen = told(other);
+    await collection.tag(['b'], 'still-works');
+    await other.reload();
+    expect(other.toSeed().spaces.groups!.edges.some((e) => e.parent === 'still-works')).toBe(true);
+    expect(seen.length).toBeGreaterThan(0);
+    other.dispose();
+  });
+
+  it('a space the app does not have is refused, and nothing is left listening', async () => {
+    const app = await fresh();
+    const port = await taggedPort(await tagged(app));
+    expect(() => app.mount(document.createElement('div'), { port, space: 'nope' })).toThrow(/port shows the space "groups", not "nope"/);
+    port.dispose();
+  });
+
+  it('the port\'s own space picks the profile, and a different `space` is refused', async () => {
+    const app = await polytag({
+      data: { seed: { records: [{ id: 'r', label: 'R' }], spaces: { topics: { nodes: [{ id: 'r' }, { id: 't' }], edges: [{ parent: 't', child: 'r', kind: 'contains' }] }, groups: { nodes: [{ id: 'r' }], edges: [] } } } as never },
+      spaces: { groups: { profile: 'polyhierarchy' }, topics: { profile: 'taxonomy' } },
+    });
+    const port = await taggedPort(await tagged(app), { space: 'topics' });
+    expect(port.space).toBe('topics');
+    const el = document.createElement('div');
+    const mounted = app.mount(el, { port });
+    expect(mounted.model.items().map((r) => r.id)).toContain('r');
+    mounted.destroy();
+    expect(() => app.mount(document.createElement('div'), { port, space: 'groups' })).toThrow(/port shows the space "topics"/);
+    port.dispose();
   });
 });

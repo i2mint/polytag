@@ -45,6 +45,8 @@ import {
   type CollectionCapabilities,
   type MenuItem,
   type ViewConfig,
+  type AsyncCollectionPort,
+  type AsyncViewModel,
   type ViewModel,
   ViewConfigSchema,
   availableViews,
@@ -110,6 +112,26 @@ export interface MountedApp {
   destroy(): void;
 }
 
+/**
+ * A view-model port the caller built and owns, to `mount` over instead of polytag's own in-memory one:
+ * `taggedPort(collection)` of `polytag/tagged` is one (the view then shares its state with the collection and with every
+ * other view over the port). It reads and writes asynchronously and gives the data back as a seed.
+ */
+export interface ExternalPort extends AsyncCollectionPort<SnapshotNode> {
+  /** The group space the port shows and writes. `mount` draws that space's profile and refuses a different `space`. Default: the app's primary space. */
+  readonly space?: string;
+  toSeed(): CollectionSeed;
+}
+
+/** What `app.mount(el, { port })` returns: like {@link MountedApp}, over a port the caller owns (`destroy` leaves the port alone). */
+export interface MountedPortApp {
+  readonly model: AsyncViewModel<SnapshotNode>;
+  readonly port: ExternalPort;
+  /** The data as the port has it. */
+  toSeed(): CollectionSeed;
+  destroy(): void;
+}
+
 /** What `app.open` returns: a mounted app that saves to its backend. */
 export interface OpenedApp extends MountedApp {
   /** True when what the backend holds could not be used: the view shows the app's own data and does not save (so nothing of theirs is overwritten). */
@@ -171,10 +193,16 @@ export interface PolytagApp {
   /** The ranked view menu for this collection, with what greys an entry out. */
   readonly viewMenu: readonly MenuItem[];
   /** Draw the view over the data, in memory (a copy: `app.collection` is not changed by what is done there). `space` picks the group space whose edges are the memberships (default `groups`). */
-  mount(el: Element, options?: { readonly space?: string }): MountedApp;
+  mount(el: Element, options?: { readonly space?: string; readonly port?: undefined }): MountedApp;
+  /**
+   * Draw the view over a port the caller built (`taggedPort(collection)` of `polytag/tagged`, or `mountTagged(app, el)`
+   * which builds one), so the view, the collection and its commands share one state. The port is the caller's: `destroy`
+   * stops the view and leaves it alone. `open` takes no port: a tagged collection's provider is its own persistence.
+   */
+  mount(el: Element, options: { readonly space?: string; readonly port: ExternalPort }): MountedPortApp;
   /** Like `mount`, over the data the configured backend holds (the app's own when it holds none), saving what is done there. */
   open(el: Element, options?: OpenOptions): Promise<OpenedApp>;
-  /** The code that reproduces this app: secrets as `process.env` references, never values. */
+  /** The code that reproduces this app: secrets as `process.env` references, never values. It describes the configuration, not how the view was mounted: a view mounted over a tagged collection (`mountTagged` with `embedded` or a `provider`) is not rebuilt from it. */
   toCode(): string;
 }
 
@@ -349,28 +377,39 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
   const viewMenu = availableViews(defaultViewMenu(), caps);
   const { view, viewId } = resolveView(config.view, viewMenu);
 
-  const mountOver = (seed: CollectionSeed, el: Element, wantedSpace?: string): MountedApp => {
-    const space = wantedSpace ?? (spaces.groups ? 'groups' : names[0]);
+  const spaceOf = (wanted?: string): { space: string; entry: PolytagSpace } => {
+    const space = wanted ?? (spaces.groups ? 'groups' : names[0]);
     const entry = space !== undefined ? spaces[space] : undefined;
-    if (!entry) throw new Error(`space ${JSON.stringify(wantedSpace ?? '')} is not in the data; the data has: ${names.join(', ') || '(none)'}`);
-    const port = collectionPortOf(seed, { space, ...(entry.declared ? { profile: entry.profile } : {}) });
-    const model = createViewModel(port, view);
+    if (space === undefined || !entry) throw new Error(`space ${JSON.stringify(wanted ?? '')} is not in the data; the data has: ${names.join(', ') || '(none)'}`);
+    return { space, entry };
+  };
+  /** The view over a model and its profile; the model is disposed if drawing throws. */
+  const draw = <M extends { dispose(): void }>(el: Element, model: M, profile: SpaceProfile): { destroy(): void } => {
     let shell;
     try {
-      shell = renderShell(el, model, { profile: entry.profile });
+      shell = renderShell(el, model as never, { profile });
     } catch (error) {
       model.dispose();
       throw error;
     }
     return {
-      model,
-      port,
-      toSeed: () => port.toSeed(),
       destroy() {
         shell.destroy();
         model.dispose();
       },
     };
+  };
+  const mountSeed = (seed: CollectionSeed, el: Element, wantedSpace?: string): MountedApp => {
+    const { space, entry } = spaceOf(wantedSpace);
+    const port = collectionPortOf(seed, { space, ...(entry.declared ? { profile: entry.profile } : {}) });
+    const model = createViewModel(port, view);
+    return { model, port, toSeed: () => port.toSeed(), ...draw(el, model, entry.profile) };
+  };
+  const mountPort = (port: ExternalPort, el: Element, wantedSpace?: string): MountedPortApp => {
+    if (wantedSpace !== undefined && port.space !== undefined && wantedSpace !== port.space) throw new Error(`the port shows the space ${JSON.stringify(port.space)}, not ${JSON.stringify(wantedSpace)}`);
+    const { entry } = spaceOf(wantedSpace ?? port.space);
+    const model = createViewModel(port, view);
+    return { model, port, toSeed: () => port.toSeed(), ...draw(el, model, entry.profile) };
   };
 
   return {
@@ -384,8 +423,8 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
     view,
     viewId,
     viewMenu,
-    mount(el, mountOptions = {}) {
-      return mountOver(collection, el, mountOptions.space);
+    mount(el: Element, mountOptions: { readonly space?: string; readonly port?: ExternalPort } = {}) {
+      return (mountOptions.port ? mountPort(mountOptions.port, el, mountOptions.space) : mountSeed(collection, el, mountOptions.space)) as never; // the overloads of PolytagApp.mount say which
     },
     async open(el, openOptions = {}) {
       if (!config.backend) throw new Error('open needs a backend in the configuration (polytag({ backend: { name, options } })); use mount for an in-memory view');
@@ -467,13 +506,13 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       }
       let mounted: MountedApp;
       try {
-        mounted = mountOver(seed, el, openOptions.space);
+        mounted = mountSeed(seed, el, openOptions.space);
       } catch (error) {
         if (seed === collection) throw error;
         report(error);
         seed = collection;
         readOnly = openOptions.onInvalidStored !== 'replace';
-        mounted = mountOver(seed, el, openOptions.space);
+        mounted = mountSeed(seed, el, openOptions.space);
       }
       let alive = true;
       let queued = false;

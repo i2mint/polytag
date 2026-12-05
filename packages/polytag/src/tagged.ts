@@ -29,7 +29,7 @@ import { createMemoryGroupStore, toSnapshot, type Edge, type Node } from '@zodal
 import { defineTaggedCollection, isEmptyInverse, type CollectionInverse, type Failure, type OperationResult, type TaggedCollection } from '@zodal/groups-collection';
 import { createInMemoryProvider } from '@zodal/store';
 import type { CollectionSeed } from './collection-seed.js';
-import type { SpaceProfile } from './facade.js';
+import type { MountedPortApp, PolytagApp, SpaceProfile } from './facade.js';
 import { compareOrder, edgeIdMinter, type SnapshotEdge, type SnapshotNode, type SpaceSnapshot } from './model/snapshot.js';
 import { collectionPortOf, type SeedPort } from './seed-port.js';
 import type { AsyncCollectionPort, PortChange, PortFailure, WriteResult } from './views/model.js';
@@ -125,6 +125,8 @@ export interface TaggedPortOptions {
 
 /** The port over a tagged collection, plus the current state as a seed. */
 export interface TaggedPort extends AsyncCollectionPort<SnapshotNode> {
+  /** The space whose memberships the port shows and writes. */
+  readonly space: string;
   /** The collection's records and spaces as last read (tags made in the view and not yet used are not in it). */
   toSeed(): CollectionSeed;
   /** Read the records and the spaces again. Overlapping calls share one read, and a call made during a read gets a read that starts after it. */
@@ -311,6 +313,7 @@ export async function taggedPort(collection: TaggedCollection<Record<string, unk
   };
 
   return {
+    space,
     list: () => inner.list(),
     idOf: (r) => inner.idOf(r),
     labelOf: (r) => inner.labelOf!(r),
@@ -370,6 +373,49 @@ export async function taggedPort(collection: TaggedCollection<Record<string, unk
       disposed = true;
       stop();
       listeners.clear();
+    },
+  };
+}
+
+/** Options of {@link mountTagged}. */
+export type MountTaggedOptions = TaggedPortOptions &
+  (
+    | (TaggedOptions & { readonly collection?: undefined })
+    /** A tagged collection you already have (from `tagged(app)`): the view then shares its state with it (and `embedded`, `provider` and `commandNamespace` do not apply: they are the collection's). */
+    | { readonly collection: TaggedCollection<Record<string, unknown>> }
+  );
+
+/** What {@link mountTagged} returns: the mounted view, and the collection and port it runs on. */
+export interface MountedTagged extends MountedPortApp {
+  readonly collection: TaggedCollection<Record<string, unknown>>;
+  readonly port: TaggedPort;
+}
+
+/**
+ * `app.mount` over a tagged collection, in one call: builds `tagged(app)` (or takes `options.collection`) and its
+ * `taggedPort`, and mounts the view on that port, so the view, the collection and its `commands` share one state
+ * (i2mint/polytag#68). Unlike `app.mount`, the data lives in the collection's provider: what is done in the view is
+ * the collection's, not a copy. `destroy` stops the view; it also stops the port when this call built it, and leaves
+ * a collection you passed in alone. Needs the optional peers, like the rest of this subpath; the root
+ * entry's `mount` takes `{ port }` instead and imports neither.
+ */
+export async function mountTagged(app: PolytagApp, el: Element, options: MountTaggedOptions = {}): Promise<MountedTagged> {
+  const collection = options.collection ?? (await tagged(app, options));
+  const port = await taggedPort(collection, options);
+  let mounted: MountedPortApp;
+  try {
+    mounted = app.mount(el, { port });
+  } catch (error) {
+    port.dispose();
+    throw error;
+  }
+  return {
+    ...mounted,
+    collection,
+    port,
+    destroy() {
+      mounted.destroy();
+      port.dispose();
     },
   };
 }

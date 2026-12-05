@@ -32,7 +32,7 @@ const EXPECTED: Record<string, string[]> = {
     'isPlainObject', 'isTable', 'json', 'jsonc', 'locate', 'slashComments', 'stripValues', 'toml',
     'tomlComments', 'tryDecode', 'tsv', 'yaml', 'yamlComments',
   ],
-  './tagged': ['tagged', 'taggedPort'],
+  './tagged': ['mountTagged', 'tagged', 'taggedPort'],
   './vanilla': ['groupsNavigator'],
   './backends': ['BackendConflictError', 'createBackend', 'createBackendCatalog', 'defaultBackends', 'defaultContentBackends', 'listBackends'],
   './providers': ['contentFromProviderDescriptor', 'documentStoreOver', 'fromProviderDescriptor', 'optionFieldsOf'],
