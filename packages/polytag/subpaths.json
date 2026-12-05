@@ -1,6 +1,7 @@
 {
   ".": { "source": "src/index.ts", "tagAware": true },
   "./tagged": { "source": "src/tagged.ts", "tagAware": true },
+  "./vanilla": { "source": "src/vanilla.ts", "tagAware": true },
   "./formats": { "source": "src/formats/index.ts", "tests": ["tests/formats.test.ts"] },
   "./backends": { "source": "src/backends/index.ts", "tests": ["tests/backends.test.ts", "tests/registry.test.ts", "tests/backend-catalog.test.ts", "tests/content-backends.test.ts"] },
   "./providers": { "source": "src/providers/index.ts", "tests": ["tests/providers.test.ts"] },
