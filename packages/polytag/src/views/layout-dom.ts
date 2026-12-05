@@ -12,6 +12,9 @@
  * chips, the scope or the filter change, and a selection change only updates the checkboxes in
  * place. The control that has focus keeps it (or the row at its place, if it is gone).
  * Only one row checkbox is a tab stop; ArrowUp/ArrowDown/Home/End move between them.
+ * Styling contract: each row box is wrapped in `label[data-row-box]`; an app sizes it (a 44 px cell) for touch, the
+ * package ships no CSS. `[data-reasons]` is the caption of the disabled commands, `[data-confirm]` the question before a
+ * delete that reaches items not shown, `[data-list-head]` the select-all box and the count.
  * Mod+A selects all matching, Escape clears, Mod+Z undoes: none of them when the key is
  * typed into a text field, while composing, or when there is nothing to do.
  *
@@ -49,6 +52,8 @@ export interface RenderLayoutOptions<R extends object = Record<string, unknown>>
 export interface LayoutHandle {
   destroy(): void;
 }
+
+const plural = (n: number, one: string): string => `${n} ${n === 1 ? one : `${one}s`}`;
 
 /** The commands the layout gives a button; the rest need an argument (a group, a tag, text) a shell supplies. */
 export const LAYOUT_COMMANDS = ['select-all', 'clear-selection', 'create-item', 'remove-from-scope', 'delete', 'revert'] as const;
@@ -159,8 +164,21 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
   selectionBar.hidden = true;
   const messagesEl = make('div', { role: 'alert', 'data-messages': '' });
   const content = make('div', { 'data-content': '' });
-  bar.append(header, selectionBar, titleInput, buttons);
-  root.append(live, periodLive, bar, messagesEl, content);
+  // the count line: the select-all box and how many items there are (or are selected), apart from the create row
+  const countEl = make('span', { 'data-count': '' });
+  const listHead = make('div', { 'data-list-head': '' });
+  // the box and the count are one label: the whole line is the touch target
+  const headLabel = make('label', { 'data-row-box': '', 'data-head-label': '' });
+  headLabel.append(header, countEl);
+  listHead.append(headLabel);
+  // why the disabled commands are disabled, as text a tap can read (a `title` shows on hover only; i2mint/polytag#78)
+  const reasonsEl = make('p', { 'data-reasons': '' });
+  // the question put before a delete that reaches items the person cannot see (i2mint/polytag#77)
+  const confirmEl = make('div', { role: 'alertdialog', 'aria-labelledby': `polytag-confirm-${instance}`, 'data-confirm': '' });
+  confirmEl.hidden = true;
+  let confirming: string | undefined;
+  bar.append(selectionBar, titleInput, buttons);
+  root.append(live, periodLive, bar, reasonsEl, confirmEl, messagesEl, listHead, content);
 
   const chips = (row: ItemRow<R>): HTMLElement => {
     const wrap = make('span', { 'data-chips': '' });
@@ -169,11 +187,16 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
     if (rest.length) wrap.append(make('span', { 'data-chips-more': '', title: rest.map((c) => c.label).join(', ') }, `+${rest.length}`));
     return wrap;
   };
-  const checkbox = (row: ItemRow<R>): HTMLInputElement => {
+  // the box sits in a label that carries the touch target (a 44 px cell, sized by the app's CSS on `[data-row-box]`):
+  // a press anywhere in the cell toggles it, and the click reaches the input like a press on the box itself (i2mint/polytag#78)
+  const checkbox = (row: ItemRow<R>): HTMLLabelElement => {
     const box = make('input', { type: 'checkbox', 'data-row-select': row.id, 'aria-label': `Select ${row.label}`, tabindex: '-1' });
     box.checked = row.selected;
-    return box;
+    const cell = make('label', { 'data-row-box': '' });
+    cell.append(box);
+    return cell;
   };
+  const inputOf = (cell: HTMLLabelElement): HTMLInputElement => cell.querySelector('input')!;
   // a checkbox inside a collapsed year cannot take focus: leave it out of the keys and the tab stop
   const boxes = (): HTMLInputElement[] => [...content.querySelectorAll<HTMLInputElement>('input[data-row-select]')].filter((b) => !b.closest('details:not([open])'));
 
@@ -196,6 +219,29 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
     for (const b of all) b.tabIndex = b === stop ? 0 : -1;
   };
 
+  let confirmText = '';
+  const closeConfirm = (focusBack = false): void => {
+    const was = confirming;
+    const hadFocus = confirmEl.contains(doc.activeElement);
+    confirming = undefined;
+    confirmEl.hidden = true;
+    confirmEl.replaceChildren();
+    // the focus never falls to the page: back to the command, else to the rows
+    if ((focusBack || hadFocus) && was) (selectionBar.querySelector<HTMLElement>(`[data-command="${was}"]:not([disabled])`) ?? boxes()[0] ?? header).focus();
+  };
+  const askConfirm = (cmd: { id: string; confirm?: string; confirmLabel?: string; label: string }): void => {
+    const fresh = confirming !== cmd.id;
+    confirming = cmd.id;
+    confirmText = cmd.confirm ?? '';
+    const ok = make('button', { type: 'button', 'data-confirm-yes': cmd.id, 'data-destructive': 'true' }, cmd.confirmLabel ?? cmd.label);
+    const no = make('button', { type: 'button', 'data-confirm-no': '' }, 'Cancel');
+    const text = make('span', { 'data-confirm-text': '', id: `polytag-confirm-${instance}` }, cmd.confirm);
+    const hadFocus = confirmEl.contains(doc.activeElement);
+    confirmEl.replaceChildren(text, ok, no);
+    confirmEl.hidden = false;
+    if (fresh || hadFocus) no.focus(); // the safe answer holds the focus
+  };
+
   const draw = (): void => {
     if (!alive) return;
     for (const d of content.querySelectorAll<HTMLDetailsElement>('details[data-year]')) {
@@ -213,7 +259,7 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
       capSig = sigNow;
       shownRows = pageRows;
     }
-    bar.hidden = layout === 'triage'; // one item at a time: no select-all, no new-item box (Undo is on the card)
+    bar.hidden = listHead.hidden = reasonsEl.hidden = layout === 'triage'; // one item at a time: no select-all, no new-item box (Undo is on the card)
     const selecting = layout !== 'triage' && selection.count > 0;
     selectionBar.hidden = !selecting;
     titleInput.hidden = selecting; // its text stays, and comes back with it
@@ -222,6 +268,8 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
     const triageNow = layout === 'triage' ? model.triage() : undefined;
     const liveText = triageNow ? (triageNow.problem ? `Cannot triage: ${triageNow.problem}` : triageNow.current ? `${triageNow.current.label}. ${triageNow.done} done, ${triageNow.remaining} left` : 'All filed. Nothing left to triage.') : selection.liveText;
     if (live.textContent !== liveText) live.textContent = liveText;
+    const countText = selection.count === 0 ? plural(rows.length, 'item') : selection.hiddenSelectedCount > 0 ? `${selection.count} selected, ${selection.hiddenSelectedCount} not shown` : `${selection.count} of ${rows.length} selected`;
+    if (countEl.textContent !== countText) countEl.textContent = countText;
     header.checked = selection.header === 'all';
     header.indeterminate = selection.header === 'some';
 
@@ -229,21 +277,37 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
     const commands = layout === 'triage' ? [] : model.commands().filter((c) => (LAYOUT_COMMANDS as readonly string[]).includes(c.id)); // triage keeps its commands on the card
     const scopeNow = model.state().scope;
     const editableScope = scopeNow.kind === 'group' && !model.groups().find((g) => g.id === scopeNow.group)?.smart;
-    const sig = JSON.stringify([commands.map((c) => [c.id, c.label, c.enabled, c.reason ?? '']), rows.length, editableScope]);
+    // "Select all matching" is a second select-all beside the header box: only when the list holds more than it draws
+    const drawn = layout === 'table' || layout === 'list' || layout === 'cards' ? Math.min(rows.length, shownRows) : rows.length;
+    const paged = rows.length > drawn;
+    const sig = JSON.stringify([commands.map((c) => [c.id, c.label, c.enabled, c.reason ?? '', c.confirm ?? '']), rows.length, editableScope, paged, selecting]);
     const focused = doc.activeElement;
-    const focusedCommand = focused && (buttons.contains(focused) || selectionBar.contains(focused)) ? focused.getAttribute('data-command') : null;
+    const focusedCommand = focused && (buttons.contains(focused) || selectionBar.contains(focused) || listHead.contains(focused)) ? focused.getAttribute('data-command') : null;
     if (sig !== commandSig) {
       commandSig = sig;
-      const drawn = commands.map((cmd) => {
+      const made = commands.filter((c) => c.id !== 'select-all' || paged).map((cmd) => {
           const label = cmd.id === 'select-all' ? `Select all matching (${rows.length})` : cmd.label;
           const b = make('button', { type: 'button', ...(cmd.id === 'select-all' ? { 'data-select-all': '' } : {}), 'data-command': cmd.id, ...(cmd.destructive ? { 'data-destructive': 'true' } : {}) }, label);
           b.disabled = !cmd.enabled;
           if (!cmd.enabled && cmd.reason) b.title = cmd.reason;
           return b;
         });
-      buttons.replaceChildren(...drawn.filter((b) => !SELECTION_COMMANDS.has(b.getAttribute('data-command')!)));
+      // "Select all matching" sits with the select-all box and the count, not in the create row
+      listHead.querySelector('[data-select-all]')?.remove();
+      const selectAll = made.find((b) => b.getAttribute('data-command') === 'select-all');
+      if (selectAll) listHead.append(selectAll);
+      buttons.replaceChildren(...made.filter((b) => !SELECTION_COMMANDS.has(b.getAttribute('data-command')!) && b !== selectAll));
       // Remove from the group only inside a group edited by hand: elsewhere it can never apply, and a bar of what acts on the selection does not list it
-      selectionBar.replaceChildren(...drawn.filter((b) => SELECTION_COMMANDS.has(b.getAttribute('data-command')!) && (editableScope || b.getAttribute('data-command') !== 'remove-from-scope')));
+      selectionBar.replaceChildren(...made.filter((b) => SELECTION_COMMANDS.has(b.getAttribute('data-command')!) && (editableScope || b.getAttribute('data-command') !== 'remove-from-scope')));
+      // the same reasons as text, for the buttons that show: a disabled one cannot be tapped to find out why
+      const shownIds = new Set([...buttons.children, ...(selecting ? selectionBar.children : [])].map((b) => b.getAttribute('data-command')));
+      reasonsEl.textContent = commands.filter((c) => !c.enabled && c.reason && shownIds.has(c.id) && !(selecting && c.id === 'create-item')).map((c) => `${c.id === 'revert' ? 'Undo' : c.label}: ${c.reason}`).join('. ');
+      // a confirm that no longer applies (the selection changed under it) goes away
+    }
+    if (confirming) {
+      const now = model.commands().find((c) => c.id === confirming);
+      if (!now?.confirm) closeConfirm();
+      else if (now.confirm !== confirmText) askConfirm(now); // the question changed under the dialog: show the new one
     }
 
     const create = buttons.querySelector<HTMLElement>('[data-command="create-item"]');
@@ -293,7 +357,8 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
           const undo = make('button', { type: 'button', 'data-command': 'revert', 'aria-keyshortcuts': 'Control+Z Meta+Z' }, 'Undo');
           undo.disabled = !revertCmd.enabled;
           if (!revertCmd.enabled && revertCmd.reason) undo.title = revertCmd.reason;
-          card.append(tags, skip, undo, make('p', { 'data-triage-progress': '' }, `${tri.done} done, ${tri.remaining} left`));
+          const whys = [skipCmd.enabled ? '' : skipCmd.reason ? `Skip: ${skipCmd.reason}` : '', revertCmd.enabled ? '' : revertCmd.reason ? `Undo: ${revertCmd.reason}` : ''].filter(Boolean);
+          card.append(tags, skip, undo, ...(whys.length ? [make('small', { 'data-reasons': '' }, whys.join('. '))] : []), make('p', { 'data-triage-progress': '' }, `${tri.done} done, ${tri.remaining} left`));
           content.replaceChildren(card);
         }
       } else if (rows.length === 0) {
@@ -308,8 +373,9 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
         const entryItem = (row: ItemRow<R>, when: (typeof tl.entries)[number] | undefined, options: { showTime?: boolean; reason?: string; describedBy?: string } = {}): HTMLElement => {
           const { showTime = false, reason, describedBy } = options;
           const item = make('li', { 'data-id': row.id, ...(when?.approximate ? { 'data-approximate': 'true' } : {}) });
-          const box = checkbox(row);
-          item.append(box);
+          const cell = checkbox(row);
+          const box = inputOf(cell);
+          item.append(cell);
           if (describedBy) box.setAttribute('aria-describedby', describedBy);
           if (when && showTime) {
             const dt = datetimeAttr(when);
@@ -402,8 +468,9 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
         let counter = 0;
         const li = (row: ItemRow<R>, when?: (typeof tl.entries)[number], reason?: string): HTMLElement => {
           const item = make('li', { 'data-id': row.id, ...(when?.approximate ? { 'data-approximate': 'true' } : {}) });
-          const box = checkbox(row);
-          item.append(box);
+          const cell = checkbox(row);
+          const box = inputOf(cell);
+          item.append(cell);
           if (when) {
             const dt = datetimeAttr(when);
             const time = make('time', { ...(dt ? { datetime: dt } : {}), id: `polytag-time-${instance}-${counter++}` }, formatTime(when, (id) => labels.get(id)));
@@ -525,7 +592,7 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
       (focusTarget ?? all[Math.min(Math.max(focusIndex, 0), all.length - 1)] ?? header).focus();
     }
     if (focusedCommand !== null) {
-      const again = [...bar.querySelectorAll<HTMLButtonElement>('button[data-command]')].find((b) => b.getAttribute('data-command') === focusedCommand && !b.closest('[hidden]'));
+      const again = [...listHead.parentElement!.querySelectorAll<HTMLButtonElement>('button[data-command]')].find((b) => b.getAttribute('data-command') === focusedCommand && !b.closest('[hidden]'));
       if (again && !again.disabled) again.focus();
       // the button went (or its bar did, with the selection): the focus goes to the items, never to the page
       else if (doc.activeElement === doc.body || !el.contains(doc.activeElement) || doc.activeElement?.closest('[hidden]')) (boxes()[0] ?? header).focus();
@@ -586,6 +653,17 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
       model.dispatch('move-to-column', { group: move.getAttribute('data-move-to') });
       return;
     }
+    if (target.closest('button[data-confirm-no]')) {
+      closeConfirm(true);
+      return;
+    }
+    const yes = target.closest('button[data-confirm-yes]');
+    if (yes) {
+      const id = yes.getAttribute('data-confirm-yes')!;
+      closeConfirm();
+      model.dispatch(id, { confirmed: confirmText });
+      return;
+    }
     const button = target.closest('button[data-command]');
     if (button && !(button as HTMLButtonElement).disabled) {
       const id = button.getAttribute('data-command')!;
@@ -604,7 +682,11 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
             titleInput.value = '';
           }
         });
-      } else model.dispatch(id);
+      } else {
+        const cmd = model.commands().find((c) => c.id === id);
+        if (cmd?.confirm) askConfirm(cmd);
+        else model.dispatch(id);
+      }
     }
   };
   titleInput.addEventListener('input', () => (typedTitle = titleInput.value));
@@ -626,6 +708,10 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
         e.preventDefault();
         model.dispatch('revert');
       }
+      return;
+    }
+    if (e.key === 'Escape' && confirming) {
+      closeConfirm(true);
       return;
     }
     if (e.key === 'Escape' && !inText) {

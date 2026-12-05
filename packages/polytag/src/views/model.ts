@@ -222,6 +222,16 @@ export interface CommandInfo {
   /** Why it is not enabled. */
   readonly reason?: string;
   readonly destructive?: boolean;
+  /**
+   * Set when the command reaches items the person cannot see (selected, then hidden by a filter): the question to put
+   * first, naming the count ("Delete 3 items? 1 is not shown."). The DOM renderers ask before dispatching; a
+   * headless caller passes `{ confirmed: true }`, and a dispatch without it is refused with this text.
+   * A renderer passes `{ confirmed: <the confirm text it asked> }` instead: the answer then holds only while the
+   * question is still the current one (the selection changing under an open question refuses the stale yes).
+   */
+  readonly confirm?: string;
+  /** The label of the button that answers `confirm` yes ("Delete 3 items"). */
+  readonly confirmLabel?: string;
   readonly shortcut?: string;
 }
 
@@ -620,7 +630,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         : { id: 'move-to-column', label: 'Move to a column', enabled: false, reason: 'only on a board' },
       { id: 'create-item', label: scope.kind === 'group' ? `New item in ${groupLabel(scope.group)}` : 'New item', enabled: true },
       remove,
-      { id: 'delete', label: n > 0 ? `Delete ${plural(n, 'item')}${hidden ? ` (${hidden} hidden)` : ''}` : 'Delete items', destructive: true, ...needs('delete them') },
+      { id: 'delete', label: n > 0 ? `Delete ${plural(n, 'item')}${hidden ? ` (${hidden} hidden)` : ''}` : 'Delete items', destructive: true, ...(hidden > 0 ? { confirmLabel: `Delete ${plural(n, 'item')}`, confirm: `Delete ${plural(n, 'item')}? ${hidden} ${hidden === 1 ? 'is' : 'are'} not shown.` } : {}), ...needs('delete them') },
       { id: 'revert', label: 'Undo', enabled: lastInverse !== undefined, ...(lastInverse === undefined ? { reason: 'nothing to undo' } : {}), shortcut: 'Mod+Z' },
     ];
   };
@@ -746,6 +756,11 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     // an app that keeps its own history hands `revert` the inverse itself
     if (!cmd.enabled && !(id === 'revert' && own(args, 'inverse') !== undefined)) return refuse(cmd.reason ?? `${cmd.label} is not available now`);
     const ids = selectedAll();
+    // an action that reaches items the person cannot see is asked about first (i2mint/polytag#77)
+    if (cmd.confirm) {
+      const said = own(args, 'confirmed');
+      if (said !== true && said !== cmd.confirm) return refuse(said === undefined || said === false ? `${cmd.confirm} Pass { confirmed: true } to go ahead.` : `${cmd.confirm} (the question changed: ask again)`);
+    }
     switch (id) {
       case 'select-all':
         mode = 'query';
