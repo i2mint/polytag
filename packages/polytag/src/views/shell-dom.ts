@@ -63,6 +63,8 @@ export interface ShellHandle {
   destroy(): void;
 }
 
+let shells = 0;
+
 type Surface = 'tree' | 'columns' | 'facets' | 'groupChips';
 const mountedShells = new WeakMap<Element, ShellHandle>();
 const INSPECTED_MAX = 20;
@@ -84,6 +86,7 @@ const isTextTarget = (t: EventTarget | null): boolean => {
 
 /** Draw the shell of `model` into `el`. */
 export function renderShell<R extends object>(el: Element, model: AsyncViewModel<R>, options: RenderShellOptions<R> = {}): ShellHandle {
+  const uid = ++shells;
   mountedShells.get(el)?.destroy();
   releaseLayout(el);
   const doc = el.ownerDocument;
@@ -138,8 +141,10 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
     const byId = new Map(groups.map((g) => [g.id, g] as const));
     const scope = model.state().scope;
     trail = trailTo(scope.kind === 'group' && byId.has(scope.group) ? scope.group : undefined, trail, h);
+    const columnId = (index: number): string => `polytag-column-${uid}-${index}`;
     const column = (index: number, label: string, entries: readonly ScopeEntry[], extra: readonly ScopeEntry[] = []): HTMLElement => {
-      const ul = make('ul', { 'data-column': String(index), 'aria-label': label });
+      // role=list is stated: a list with its bullets removed loses it in some screen readers
+      const ul = make('ul', { 'data-column': String(index), 'aria-label': label, role: 'list', id: columnId(index) });
       for (const g of [...extra, ...entries]) {
         const item = make('li');
         const b = scopeButton(g, indexOf.get(g)!);
@@ -147,10 +152,15 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
         if (h.kids.has(g.id)) {
           b.setAttribute('data-has-children', 'true');
           b.setAttribute('aria-expanded', String(trail[index] === g.id));
+          if (trail[index] === g.id) b.setAttribute('aria-controls', columnId(index + 1));
         }
         item.append(b);
         ul.append(item);
       }
+      // roving tabindex: one Tab stop per column, the group in the trail, else the first
+      const stops = [...ul.querySelectorAll<HTMLElement>('button[data-scope]')];
+      const stop = stops.find((b) => b.getAttribute('data-in-trail') === 'true') ?? stops[0];
+      for (const b of stops) b.tabIndex = b === stop ? 0 : -1;
       return ul;
     };
     const entriesOf = (list: readonly string[]): ScopeEntry[] => list.map((id) => byId.get(id)!).filter(Boolean);
@@ -158,7 +168,11 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
     wrap.append(column(0, 'Groups', entriesOf(h.roots), fixed));
     trail.forEach((id, i) => {
       const children = h.kids.get(id);
-      if (children?.length) wrap.append(column(i + 1, byId.get(id)?.label ?? id, entriesOf(children)));
+      if (children?.length) {
+        const name = byId.get(id)?.label ?? id;
+        const parent = i > 0 ? (byId.get(trail[i - 1]!)?.label ?? trail[i - 1]) : undefined;
+        wrap.append(column(i + 1, parent ? `${name}, in ${parent}` : name, entriesOf(children))); // "Fruit, in Food"
+      }
     });
     holder.append(wrap);
   };
@@ -492,6 +506,14 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
   el.addEventListener('compositionstart', onCompositionStart);
   el.addEventListener('compositionend', onCompositionEnd);
   el.addEventListener('keydown', onKeydown);
+  // the roving stop follows the focus, so Shift+Tab and Tab come back to where the user was in the column
+  const onFocusin = (e: Event): void => {
+    const target = e.target as HTMLElement | null;
+    const ul = target?.closest?.('[data-column]');
+    if (!ul || !nav?.contains(ul) || !target?.matches('button[data-scope]')) return;
+    for (const b of ul.querySelectorAll<HTMLElement>('button[data-scope]')) b.tabIndex = b === target ? 0 : -1;
+  };
+  el.addEventListener('focusin', onFocusin);
   const off = model.subscribe(draw);
   const handle: ShellHandle = {
     destroy() {
@@ -505,6 +527,7 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
       el.removeEventListener('compositionstart', onCompositionStart);
       el.removeEventListener('compositionend', onCompositionEnd);
       el.removeEventListener('keydown', onKeydown);
+      el.removeEventListener('focusin', onFocusin);
       el.replaceChildren();
       if (mountedShells.get(el) === handle) mountedShells.delete(el);
     },

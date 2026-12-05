@@ -62,7 +62,7 @@ describe('Miller columns', () => {
     btn(el, 0, 'food').click();
     btn(el, 1, 'veg').click();
     btn(el, 2, 'red').click();
-    expect(el.querySelector('[data-column="2"]')!.getAttribute('aria-label')).toBe('Vegetables');
+    expect(el.querySelector('[data-column="2"]')!.getAttribute('aria-label')).toBe('Vegetables, in Food');
     expect(btn(el, 1, 'veg').getAttribute('data-in-trail')).toBe('true');
     expect(btn(el, 1, 'fruit').getAttribute('data-in-trail')).toBeNull();
   });
@@ -186,5 +186,40 @@ describe('Miller columns: review regressions', () => {
     const k0 = model.itemsKey();
     model.dispatch('triage-skip');
     expect(model.itemsKey()).not.toBe(k0);
+  });
+});
+
+describe('Miller columns: keyboard and ARIA (i2mint/polytag#71)', () => {
+  const stops = (el: Element, col: number) => [...el.querySelectorAll<HTMLElement>(`[data-column="${col}"] button[data-scope]`)].filter((b) => b.tabIndex === 0).map((b) => b.getAttribute('data-scope'));
+
+  it('one Tab stop per column: the group in the trail, else the first', () => {
+    const { el } = mount();
+    expect(stops(el, 0)).toEqual(['(all)']);
+    btn(el, 0, 'food').click();
+    expect(stops(el, 0)).toEqual(['food']);
+    expect(stops(el, 1)).toEqual(['fruit']);
+    btn(el, 1, 'veg').click();
+    expect(stops(el, 1)).toEqual(['veg']);
+  });
+
+  it('the stop follows the focus within a column', () => {
+    const { el } = mount();
+    btn(el, 0, 'food').click();
+    btn(el, 1, 'veg').focus();
+    expect(stops(el, 1)).toEqual(['veg']);
+    btn(el, 0, 'work').focus();
+    expect(stops(el, 0)).toEqual(['work']);
+  });
+
+  it('an expanded group points at its column, and a column is a named list', () => {
+    const { el } = mount();
+    btn(el, 0, 'food').click();
+    const col = el.querySelector('[data-column="1"]')!;
+    expect(btn(el, 0, 'food').getAttribute('aria-controls')).toBe(col.id);
+    expect(col.getAttribute('role')).toBe('list');
+    expect(col.getAttribute('aria-label')).toBe('Food');
+    btn(el, 1, 'fruit').click();
+    expect(el.querySelector('[data-column="2"]')!.getAttribute('aria-label')).toBe('Fruit, in Food');
+    expect(btn(el, 0, 'work').hasAttribute('aria-controls')).toBe(false);
   });
 });
