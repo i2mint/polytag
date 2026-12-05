@@ -270,3 +270,11 @@ describe('playground: the backend event log', () => {
     app.destroy();
   });
 });
+
+describe('playground: sections with nothing to say take no room', () => {
+  it('the import plan and the log are empty elements (so the stylesheet hides them) for the in-memory backend', async () => {
+    const { root, app } = await mount();
+    for (const sel of ['.import-plan', '.event-log']) expect(root.querySelector(sel)?.childNodes.length ?? 0).toBe(0);
+    app.destroy();
+  });
+});
