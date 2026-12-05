@@ -2,7 +2,7 @@
  * The default backends of the catalog (i2mint/polytag#2): where a collection's one JSON document
  * lives. A backend is a **document store** (`load` / `save`), so it does not know what a group is;
  * the facade keeps a collection seed in it. Entries: `inMemory`, `localStorage` (a `Storage`),
- * `http` (GET and PUT of one URL, with headers: secret). Each says which runtimes it works in, whether
+ * `http` (GET and PUT of one URL, with headers: secret), `fs` (a file, Node; the environment passes `fs`). Each says which runtimes it works in, whether
  * the environment can run it (`supports`), and its option fields (for a form), marking the secret ones.
  *
  * The environment is passed in (`BackendEnv`: a `storage`, a `fetch`), never reached for as a global:
@@ -38,10 +38,19 @@ export class BackendConflictError extends Error {
 }
 export type FetchLike = (url: string, init: { method: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<FetchReply>;
 
+/** The part of `node:fs/promises` the `fs` backend uses (pass `fs.promises`, or a fake in a test). */
+export interface FsLike {
+  readFile(path: string, encoding: 'utf8'): Promise<string>;
+  writeFile(path: string, data: string, encoding: 'utf8'): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+}
+
 /** What a backend may use of the world it runs in. */
 export interface BackendEnv {
   readonly storage?: StorageLike;
   readonly fetch?: FetchLike;
+  /** A file system (Node): `import { promises } from 'node:fs'`. */
+  readonly fs?: FsLike;
 }
 
 /** One JSON document, loaded and saved. `load` is `undefined` when nothing is stored yet. */
@@ -139,6 +148,64 @@ const localStorageBackend: BackendDescriptor<z.infer<typeof localStorageOptions>
     };
   },
 };
+
+const fsOptions = z.strictObject({
+  path: z.string().min(1).max(4096).refine((p) => !p.includes('\0'), 'path must not contain a NUL character'),
+});
+const fsBackend: BackendDescriptor<z.infer<typeof fsOptions>> = {
+  name: 'fs',
+  label: 'A file (Node; one JSON document)',
+  runtimes: ['node'],
+  fields: [{ name: 'path', label: 'File path', type: 'string', required: true }],
+  supports: (env) => env.fs !== undefined,
+  parse: (o) => parseWith(fsOptions, o, 'fs'),
+  create: async ({ path }, env) => {
+    const fs = env.fs;
+    if (!fs) throw new Error('the fs backend is not available here (no file system)');
+    const read = async (): Promise<string | null> => {
+      try {
+        return await fs.readFile(path, 'utf8');
+      } catch (error) {
+        if ((error as { code?: string } | null)?.code === 'ENOENT') return null;
+        throw new Error(`fs backend: cannot read ${JSON.stringify(path)}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    };
+    // the text we last read or wrote: a write is refused if the file is no longer that (null: it was absent)
+    let known: string | null | undefined;
+    let counter = 0;
+    return {
+      load: async () => {
+        const raw = await read();
+        known = raw;
+        if (raw === null) return undefined;
+        try {
+          return JSON.parse(raw) as unknown;
+        } catch {
+          throw new Error(`fs backend: ${JSON.stringify(path)} is not JSON`);
+        }
+      },
+      save: async (d) => {
+        const text = JSON.stringify(d);
+        if (known !== undefined && (await read()) !== known) {
+          throw new BackendConflictError(`the file ${JSON.stringify(path)} changed elsewhere since it was read: load it again before saving`);
+        }
+        // write beside, then rename: a crash leaves the old document, never half of the new one
+        const temp = `${path}.${uniqueSuffix()}-${++counter}.tmp`;
+        try {
+          await fs.writeFile(temp, text, 'utf8');
+          await fs.rename(temp, path);
+        } catch (error) {
+          throw new Error(`fs backend: cannot write ${JSON.stringify(path)}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        known = text;
+      },
+    };
+  },
+};
+/** A suffix to keep two writers' temp files apart; no `process` global is assumed (a page has none). */
+function uniqueSuffix(): string {
+  return Math.random().toString(36).slice(2, 10);
+}
 
 const SECRET_QUERY_KEY = /(token|secret|sig|signature|key|password|passwd|auth|credential)/i;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -252,10 +319,10 @@ const httpBackend: BackendDescriptor<z.infer<typeof httpOptions>> = {
   },
 };
 
-/** A catalog holding `inMemory`, `localStorage` and `http`. */
+/** A catalog holding `inMemory`, `localStorage`, `http` and `fs`. */
 export function defaultBackends(): Registry<BackendDescriptor<any>> {
   const catalog = createRegistry<BackendDescriptor<any>>((d) => d.name, { kind: 'backend' });
-  for (const d of [inMemory, localStorageBackend, httpBackend]) catalog.register(d);
+  for (const d of [inMemory, localStorageBackend, httpBackend, fsBackend]) catalog.register(d);
   return catalog;
 }
 
