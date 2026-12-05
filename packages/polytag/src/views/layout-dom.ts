@@ -253,7 +253,7 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
       const at = rows.findIndex((r) => r.id === onRow);
       if (at >= shownRows) shownRows = Math.min(rows.length, at + 1);
     }
-    const key = `${layout}|${layout === 'table' || layout === 'list' || layout === 'cards' ? shownRows : ''}|${dateKey}|${tri ? `${tri.problem ?? ''}|${tri.current?.id ?? ''}\u0000${tri.current?.label ?? ''}|${tri.remaining}|${tri.done}|${model.commands().find((c) => c.id === 'revert')?.enabled}` : ''}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${rows.map((r) => `${r.id}\u0000${r.label}\u0000${r.chips.map((c) => `${c.group}:${c.kind}:${c.label}`).join(',')}`).join('\u0001')}`;
+    const key = `${layout}|${layout === 'table' || layout === 'list' || layout === 'cards' ? shownRows : ''}|${dateKey}|${tri ? `${tri.problem ?? ''}|${tri.current?.id ?? ''}\u0000${tri.current?.label ?? ''}|${tri.remaining}|${tri.done}|${model.commands().find((c) => c.id === 'revert')?.enabled}` : ''}|${model.groups().map((g) => `${g.id}:${g.family ?? ''}:${g.label ?? ''}`).join(',')}|${model.itemsKey()}`; // the items, their labels and chips, without walking every row (i2mint/polytag#3)
     const active = doc.activeElement;
     const focusAttr = active && content.contains(active) ? (['data-triage-assign', 'data-triage-skip', 'data-move-to', 'data-calendar-prev', 'data-calendar-next'] as const).map((a) => [a, active.getAttribute(a)] as const).find(([, v]) => v !== null) : undefined;
     const focusId = active && content.contains(active) ? active.getAttribute('data-row-select') : null;

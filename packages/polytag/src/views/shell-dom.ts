@@ -6,7 +6,9 @@
  * `three-pane`: + inspector, unless `inspector: false`).
  *
  * The navigator has the surfaces of `NavigatorSurfaceSchema`: `tree` (group ids with `/`
- * nest), `columns` (drawn as the tree: a second column per level is for a later slice),
+ * nest), `columns` (Miller columns: the top groups, then one column per group of the trail to the
+ * current one, nesting by the port's group `parents` or else by `/` in ids; a group with several
+ * parents is shown under the one it was reached through; arrow keys move within and between columns),
  * `facets` (a flat list with counts; with several spaces, or the spaces the lens names, one
  * panel per space with toggle buttons and counts, any value within a panel and every panel, ADR
  * 0005) and `groupChips` (a row of toggle chips); `auto` picks by
@@ -30,6 +32,7 @@
 
 import { releaseLayout, renderLayout, type LayoutHandle } from './layout-dom.js';
 import type { AsyncViewModel, Chip, ItemRow, ScopeEntry } from './model.js';
+import { hierarchyOf, parentLookup, trailTo } from './navigation.js';
 import { whenDone } from './when-done.js';
 
 export interface RenderShellOptions<R extends object = Record<string, unknown>> {
@@ -109,6 +112,39 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
     const panels = model.facets();
     return nav.spaces || panels.length > 1 ? panels : [];
   };
+  // ---- Miller columns: one column per level of the trail to the current group (i2mint/polytag#3, ADR 0006) ----
+  /** The groups clicked through, left to right: which parent a group was reached under (a group may have several). */
+  let trail: string[] = [];
+  const drawColumns = (holder: HTMLElement, fixed: readonly ScopeEntry[], groups: readonly ScopeEntry[], indexOf: Map<ScopeEntry, number>): void => {
+    const ids = groups.map((g) => g.id);
+    const h = hierarchyOf(ids, parentLookup(ids, model.groups()));
+    const byId = new Map(groups.map((g) => [g.id, g] as const));
+    const scope = model.state().scope;
+    trail = trailTo(scope.kind === 'group' && byId.has(scope.group) ? scope.group : undefined, trail, h);
+    const column = (index: number, label: string, entries: readonly ScopeEntry[], extra: readonly ScopeEntry[] = []): HTMLElement => {
+      const ul = make('ul', { 'data-column': String(index), 'aria-label': label });
+      for (const g of [...extra, ...entries]) {
+        const item = make('li');
+        const b = scopeButton(g, indexOf.get(g)!);
+        if (trail[index] === g.id) b.setAttribute('data-in-trail', 'true');
+        if (h.kids.has(g.id)) {
+          b.setAttribute('data-has-children', 'true');
+          b.setAttribute('aria-expanded', String(trail[index] === g.id));
+        }
+        item.append(b);
+        ul.append(item);
+      }
+      return ul;
+    };
+    const entriesOf = (list: readonly string[]): ScopeEntry[] => list.map((id) => byId.get(id)!).filter(Boolean);
+    const wrap = make('div', { 'data-columns': '' });
+    wrap.append(column(0, 'Groups', entriesOf(h.roots), fixed));
+    trail.forEach((id, i) => {
+      const children = h.kids.get(id);
+      if (children?.length) wrap.append(column(i + 1, byId.get(id)?.label ?? id, entriesOf(children)));
+    });
+    holder.append(wrap);
+  };
   const drawNavigator = (): void => {
     if (!nav) return;
     const surface = surfaceFor(model.view.navigator?.surface, options.profile);
@@ -123,12 +159,12 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
       const row = make('div', { role: 'group' });
       for (const s of entries) row.append(scopeButton(s, indexOf.get(s)!));
       holder.append(row);
-    } else if (surface === 'tree' || surface === 'columns') {
-      const ids = new Set(groups.map((g) => g.id));
-      const parentOf = (id: string): string | undefined => {
-        for (let at = id.lastIndexOf('/'); at > 0; at = id.lastIndexOf('/', at - 1)) if (ids.has(id.slice(0, at))) return id.slice(0, at);
-        return undefined;
-      };
+    } else if (surface === 'columns') {
+      drawColumns(holder, fixed, groups, indexOf);
+    } else if (surface === 'tree') {
+      // the same parents as the columns; a tree shows each group once, under its first parent
+      const lookup = parentLookup(groups.map((g) => g.id), model.groups());
+      const parentOf = (id: string): string | undefined => lookup(id)[0];
       const kids = new Map<string | undefined, ScopeEntry[]>();
       for (const g of groups) {
         const p = parentOf(g.id);
@@ -282,11 +318,16 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
     lastDispatchedFilter = state.filterText;
     const active = doc.activeElement;
     const focusScope = active && nav?.contains(active) ? active.getAttribute('data-scope') : null;
+    const focusColumn = active && nav?.contains(active) ? (active.closest('[data-column]')?.getAttribute('data-column') ?? null) : null;
     const inNav = active && nav?.contains(active) ? active : null;
     const focusFacet = inNav?.hasAttribute('data-facet-value') ? { space: inNav.getAttribute('data-facet-space'), value: inNav.getAttribute('data-facet-value') } : null;
     const focusClear = inNav?.getAttribute('data-facet-clear') ?? null;
     drawNavigator();
-    if (focusScope !== null) [...(nav?.querySelectorAll<HTMLElement>('[data-scope]') ?? [])].find((n) => n.getAttribute('data-scope') === focusScope)?.focus();
+    if (focusScope !== null) {
+      // a group drawn in two columns (a diamond): the copy in the column that had the focus
+      const same = [...(nav?.querySelectorAll<HTMLElement>('[data-scope]') ?? [])].filter((n) => n.getAttribute('data-scope') === focusScope);
+      (same.find((n) => n.closest('[data-column]')?.getAttribute('data-column') === focusColumn) ?? same[0])?.focus();
+    }
     const navButtons = (): HTMLElement[] => [...(nav?.querySelectorAll<HTMLElement>('button') ?? [])];
     const firstEnabledIn = (space: string | null): HTMLElement | undefined => navButtons().find((n) => n.getAttribute('data-facet-space') === space && !(n as HTMLButtonElement).disabled);
     if (focusFacet) {
@@ -333,7 +374,14 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
     const scope = target.closest('button[data-scope]');
     if (scope && nav?.contains(scope)) {
       const entry = entries[Number(scope.getAttribute('data-scope-index'))];
+      const col = scope.closest('[data-column]');
+      if (entry && col) {
+        // Miller columns: the trail is cut at the column clicked in, then goes through the group clicked
+        const k = Number(col.getAttribute('data-column'));
+        trail = entry.scope.kind === 'group' ? [...trail.slice(0, k), entry.scope.group] : [];
+      }
       if (entry && !sameScope(entry.scope, model.state().scope)) model.dispatch('set-scope', { scope: entry.scope });
+      else if (entry && col) draw();
       return;
     }
     const tag = target.closest('button[data-tag]');
@@ -363,6 +411,30 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
     if (e.key === 'Enter' && inspector && (e.target as Element | null)?.hasAttribute?.('data-new-tag')) {
       e.preventDefault();
       addTag();
+      return;
+    }
+    // Miller columns: Up and Down within a column, Right into the next column, Left back to the parent
+    const inColumn = (e.target as Element | null)?.closest?.('[data-column]');
+    if (inColumn && nav?.contains(inColumn) && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      const buttons = (ul: Element | null | undefined): HTMLElement[] => [...(ul?.querySelectorAll<HTMLElement>('button[data-scope]') ?? [])];
+      const here = buttons(inColumn);
+      const i = here.indexOf(e.target as HTMLElement);
+      const k = Number(inColumn.getAttribute('data-column'));
+      const next = (n: number): Element | null => nav.querySelector(`[data-column="${n}"]`);
+      let to: HTMLElement | undefined;
+      if (e.key === 'ArrowDown') to = here[Math.min(here.length - 1, i + 1)];
+      else if (e.key === 'ArrowUp') to = here[Math.max(0, i - 1)];
+      else if (e.key === 'ArrowRight') {
+        const target = e.target as HTMLElement;
+        if (target.getAttribute('data-has-children') === 'true') {
+          if (target.getAttribute('data-in-trail') !== 'true') target.click(); // open it first
+          to = buttons(next(k + 1))[0];
+        }
+      } else if (k > 0) to = buttons(next(k - 1)).find((b) => b.getAttribute('data-in-trail') === 'true');
+      if (to) {
+        e.preventDefault();
+        to.focus();
+      }
       return;
     }
     // the layout handles its own keys inside its pane; the rest of the shell gets the same three
