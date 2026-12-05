@@ -124,7 +124,7 @@ The group projections of zodal-groups remain the way to draw a group space on it
 
 | the user says | view | from |
 |---|---|---|
-| "a file explorer", "folders" | tree, or Miller columns for deep trees | `renderTree` / `renderColumns` (`@zodal/groups-ui-vanilla`) over `projectTree` / `projectColumns` |
+| "a file explorer", "folders" | tree, or Miller columns for deep trees | `renderTree` / `renderColumns` (`@zodal/groups-ui-vanilla`) over `projectTree` / `projectColumns`; inside polytag's shell: `renderShell(el, model, { navigator: groupsNavigator() })` (the tree; `{ surface: 'columns' }` for Miller columns, pointer only until i2mint/zodal-groups#74), from `polytag/vanilla`, with `import '@zodal/groups-ui-vanilla/styles.css'` and the optional peers `@zodal/groups-ui` and `@zodal/groups-ui-vanilla` |
 | "filter by tags", "facets", "a sidebar" | one facet panel per family (OR within, AND across) | `facetPanel` / `renderFacets`; one call per family is a single pass over the items |
 | "tag this item" | chip input with full paths | `renderTagInput`; `onWrite(delta)` persists and rolls back on failure |
 | "tag a selection", "bulk edit tags" | tri-state menu, staged, "Apply to N items" | `renderTagMenu` (`@zodal/groups-ui-vanilla`) |

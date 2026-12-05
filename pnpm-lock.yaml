@@ -79,6 +79,12 @@ importers:
       '@zodal/groups-core':
         specifier: ^0.2.0
         version: 0.2.0(zod@4.6.5)
+      '@zodal/groups-ui':
+        specifier: ^0.2.0
+        version: 0.2.0(@zodal/groups-core@0.2.0(zod@4.6.5))
+      '@zodal/groups-ui-vanilla':
+        specifier: ^0.2.0
+        version: 0.2.0(@zodal/groups-core@0.2.0(zod@4.6.5))(@zodal/groups-ui@0.2.0(@zodal/groups-core@0.2.0(zod@4.6.5)))
       '@zodal/store':
         specifier: ^0.2.0
         version: 0.2.6(zod@4.6.5)
@@ -719,6 +725,17 @@ packages:
     peerDependenciesMeta:
       zod:
         optional: true
+
+  '@zodal/groups-ui-vanilla@0.2.0':
+    resolution: {integrity: sha512-+3dsrWznE/OAU8SrIfQB9+JIt/MM81DvuIn8ukCDxiPxnekes+OM0YmRY/Yz8cJfb5NS9/DHUbHT6QPNYIuQhQ==}
+    peerDependencies:
+      '@zodal/groups-core': ^0.2.0
+      '@zodal/groups-ui': ^0.2.0
+
+  '@zodal/groups-ui@0.2.0':
+    resolution: {integrity: sha512-8r1FqscZR/KL30JAB9Mn1+RvUpXT7/6jZOjxZJXEMGgcXt11d5pz7RCjzoDXCZKdjnvwEJWF/GstkF6yQIkTfA==}
+    peerDependencies:
+      '@zodal/groups-core': ^0.2.0
 
   '@zodal/store@0.2.6':
     resolution: {integrity: sha512-N8LlUm73jybkFVbjm3XathBB32E1p5G/yliPEA7gDNxEaNO+JDsOYy0/62jyklmxGIJwtWzAXK/1vUzts2m1Wg==}
@@ -1626,6 +1643,15 @@ snapshots:
   '@zodal/groups-core@0.2.0(zod@4.6.5)':
     optionalDependencies:
       zod: 4.6.5
+
+  '@zodal/groups-ui-vanilla@0.2.0(@zodal/groups-core@0.2.0(zod@4.6.5))(@zodal/groups-ui@0.2.0(@zodal/groups-core@0.2.0(zod@4.6.5)))':
+    dependencies:
+      '@zodal/groups-core': 0.2.0(zod@4.6.5)
+      '@zodal/groups-ui': 0.2.0(@zodal/groups-core@0.2.0(zod@4.6.5))
+
+  '@zodal/groups-ui@0.2.0(@zodal/groups-core@0.2.0(zod@4.6.5))':
+    dependencies:
+      '@zodal/groups-core': 0.2.0(zod@4.6.5)
 
   '@zodal/store@0.2.6(zod@4.6.5)':
     dependencies:

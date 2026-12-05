@@ -40,7 +40,24 @@ export interface RenderShellOptions<R extends object = Record<string, unknown>> 
   readonly profile?: string;
   /** Passed to `renderLayout`. */
   readonly layout?: Parameters<typeof renderLayout<R>>[2];
+  /**
+   * Draw the navigator pane yourself (ADR 0006): called once with the pane and the model; its
+   * `update()` runs on every change of the model, its `destroy()` with the shell's. Default: the
+   * shell's own navigator (the lens's `navigator.surface`). `groupsNavigator` of `polytag/vanilla`
+   * is one, over zodal-groups' tree and Miller columns.
+   */
+  readonly navigator?: NavigatorRenderer<R>;
 }
+
+/** What a navigator other than the shell's own gives back. */
+export interface NavigatorHandle {
+  /** The model changed: redraw what changed. */
+  update(): void;
+  destroy(): void;
+}
+
+/** Draws a navigator into the shell's navigator pane, going to a scope through `model.dispatch('set-scope', ...)`. */
+export type NavigatorRenderer<R extends object = Record<string, unknown>> = (pane: HTMLElement, model: AsyncViewModel<R>) => NavigatorHandle;
 
 export interface ShellHandle {
   destroy(): void;
@@ -145,8 +162,18 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
     });
     holder.append(wrap);
   };
+  let custom: NavigatorHandle | undefined;
   const drawNavigator = (): void => {
     if (!nav) return;
+    if (options.navigator) {
+      // a navigator of the caller's: made once, then told of each change
+      if (custom) custom.update();
+      else {
+        nav.setAttribute('data-surface', 'custom');
+        custom = options.navigator(nav, model);
+      }
+      return;
+    }
     const surface = surfaceFor(model.view.navigator?.surface, options.profile);
     nav.setAttribute('data-surface', surface);
     entries = [...model.scopes()];
@@ -455,6 +482,7 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
     el.replaceChildren(root);
     draw();
   } catch (error) {
+    custom?.destroy();
     layout.destroy();
     el.replaceChildren();
     throw error;
@@ -470,6 +498,7 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
       if (!alive) return;
       alive = false;
       off();
+      custom?.destroy();
       layout.destroy();
       el.removeEventListener('click', onClick);
       el.removeEventListener('input', onInput);

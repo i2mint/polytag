@@ -33,6 +33,7 @@ const EXPECTED: Record<string, string[]> = {
     'tomlComments', 'tryDecode', 'tsv', 'yaml', 'yamlComments',
   ],
   './tagged': ['tagged', 'taggedPort'],
+  './vanilla': ['groupsNavigator'],
   './backends': ['BackendConflictError', 'createBackend', 'createBackendCatalog', 'defaultBackends', 'defaultContentBackends', 'listBackends'],
   './providers': ['contentFromProviderDescriptor', 'documentStoreOver', 'fromProviderDescriptor', 'optionFieldsOf'],
   './views': [
@@ -84,9 +85,9 @@ describe('package exports', () => {
 describe('the root entry stays free of the optional peers', () => {
   it('no built root file (or its shared chunks) imports @zodal/groups-collection or @zodal/store', () => {
     const dist = join(pkgDir, 'dist');
-    // the two entries that exist to reach the optional peers: polytag/tagged (groups-collection) and polytag/providers (store)
-    const files = readdirSync(dist).filter((f) => /\.(js|cjs|d\.ts|d\.cts)$/.test(f) && !f.startsWith('tagged.') && !f.startsWith('providers.'));
-    const importing = files.filter((f) => /(from|import|require\()\s*\(?['"]@zodal\/(groups-collection|store)['"]/.test(readFileSync(join(dist, f), 'utf8')));
+    // the entries that exist to reach the optional peers: polytag/tagged (groups-collection), polytag/providers (store), polytag/vanilla (groups-ui-vanilla)
+    const files = readdirSync(dist).filter((f) => /\.(js|cjs|d\.ts|d\.cts)$/.test(f) && !f.startsWith('tagged.') && !f.startsWith('providers.') && !f.startsWith('vanilla.'));
+    const importing = files.filter((f) => /(from|import|require\()\s*\(?['"]@zodal\/(groups-collection|store|groups-ui|groups-ui-vanilla)['"]/.test(readFileSync(join(dist, f), 'utf8')));
     expect(importing).toEqual([]);
   });
 });

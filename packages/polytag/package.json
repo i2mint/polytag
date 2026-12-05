@@ -29,6 +29,9 @@
       ],
       "providers": [
         "./dist/providers.d.ts"
+      ],
+      "vanilla": [
+        "./dist/vanilla.d.ts"
       ]
     }
   },
@@ -93,6 +96,16 @@
         "default": "./dist/tagged.cjs"
       }
     },
+    "./vanilla": {
+      "import": {
+        "types": "./dist/vanilla.d.ts",
+        "default": "./dist/vanilla.js"
+      },
+      "require": {
+        "types": "./dist/vanilla.d.cts",
+        "default": "./dist/vanilla.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -113,10 +126,12 @@
   },
   "peerDependencies": {
     "@zodal/core": "^0.2.0",
-    "@zodal/groups-core": "^0.2.0",
-    "zod": "^4.0.0",
     "@zodal/groups-collection": "^0.1.0",
-    "@zodal/store": "^0.2.0"
+    "@zodal/groups-core": "^0.2.0",
+    "@zodal/store": "^0.2.0",
+    "zod": "^4.0.0",
+    "@zodal/groups-ui": "^0.2.0",
+    "@zodal/groups-ui-vanilla": "^0.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
@@ -124,6 +139,8 @@
     "@zodal/core": "^0.2.0",
     "@zodal/groups-collection": "^0.1.0",
     "@zodal/groups-core": "^0.2.0",
+    "@zodal/groups-ui": "^0.2.0",
+    "@zodal/groups-ui-vanilla": "^0.2.0",
     "@zodal/store": "^0.2.0",
     "jsdom": "29.1.1",
     "tsup": "^8.0.0",
@@ -143,6 +160,12 @@
       "optional": true
     },
     "@zodal/store": {
+      "optional": true
+    },
+    "@zodal/groups-ui": {
+      "optional": true
+    },
+    "@zodal/groups-ui-vanilla": {
       "optional": true
     }
   }
