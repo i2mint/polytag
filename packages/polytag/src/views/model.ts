@@ -73,8 +73,15 @@ export interface WriteResult {
   readonly inverse?: unknown;
 }
 
-/** The model's whole view of the data. */
-export interface CollectionPort<R extends object = Record<string, unknown>> {
+/** A value now, or later. */
+export type MaybePromise<T> = T | Promise<T>;
+
+/**
+ * The model's whole view of the data, when its writes may answer later (ADR 0004): reads are served
+ * from what the port holds now, and an asynchronous port refreshes that and tells `subscribe`.
+ * {@link CollectionPort} is the same with every write synchronous.
+ */
+export interface AsyncCollectionPort<R extends object = Record<string, unknown>> {
   list(): readonly R[];
   idOf(record: R): string;
   /** The text the item is known by. Default: the id. */
@@ -86,26 +93,48 @@ export interface CollectionPort<R extends object = Record<string, unknown>> {
   /** Every group the item is in, as chips. */
   memberships(id: string): readonly Chip[];
   groups(): readonly GroupInfo[];
-  tag(ids: readonly string[], group: string): WriteResult;
-  untag(ids: readonly string[], group: string): WriteResult;
+  tag(ids: readonly string[], group: string): MaybePromise<WriteResult>;
+  untag(ids: readonly string[], group: string): MaybePromise<WriteResult>;
   /** A new group (tag) with this name; `created` has its id. */
-  createGroup(name: string): WriteResult;
+  createGroup(name: string): MaybePromise<WriteResult>;
   /** A new item, in these groups; `created` has its id. */
-  createItem(record: Partial<R>, options: { readonly groups: readonly string[] }): WriteResult;
+  createItem(record: Partial<R>, options: { readonly groups: readonly string[] }): MaybePromise<WriteResult>;
   /** Delete items everywhere (not the same as taking them out of a group). */
-  deleteItems(ids: readonly string[]): WriteResult;
+  deleteItems(ids: readonly string[]): MaybePromise<WriteResult>;
   /** Undo a write; its own inverse (a redo) is in the result. */
-  revert(inverse: unknown): WriteResult;
+  revert(inverse: unknown): MaybePromise<WriteResult>;
   /**
    * Take `remove` groups off and put `add` on, for these ids, in ONE write with one inverse (a move
    * between columns). Optional: without it the model untags and then tags, and puts back what it
    * took off from an item the tag was refused for.
    */
-  retag?(ids: readonly string[], change: { readonly remove: readonly string[]; readonly add: string }): WriteResult;
+  retag?(ids: readonly string[], change: { readonly remove: readonly string[]; readonly add: string }): MaybePromise<WriteResult>;
   /** Vouch for an inverse this port made (the model otherwise takes back only inverses it handed out itself, so an app restoring its history after a reload says so here). */
   isInverse?(inverse: unknown): boolean;
-  /** Tell the model the data changed (someone else wrote). Returns how to stop listening. */
-  subscribe?(listener: () => void): () => void;
+  /**
+   * Tell the model the data changed. Returns how to stop listening. Any notice drops the model's undo,
+   * except one naming as `origin` a result this model already got back from its own write. A port
+   * shared by several views tells all of them about each of its writes, best before that write
+   * answers (in write order: the view that made it then sets its new undo from the result); a port
+   * that can only tell afterwards names the result as `origin`.
+   */
+  subscribe?(listener: (change?: PortChange) => void): () => void;
+}
+
+/** What a port says about a change: the result of the write of this port that made it, if one did. */
+export interface PortChange {
+  readonly origin?: WriteResult;
+}
+
+/** The model's whole view of the data, every write answering in the same tick. */
+export interface CollectionPort<R extends object = Record<string, unknown>> extends AsyncCollectionPort<R> {
+  tag(ids: readonly string[], group: string): WriteResult;
+  untag(ids: readonly string[], group: string): WriteResult;
+  createGroup(name: string): WriteResult;
+  createItem(record: Partial<R>, options: { readonly groups: readonly string[] }): WriteResult;
+  deleteItems(ids: readonly string[]): WriteResult;
+  revert(inverse: unknown): WriteResult;
+  retag?(ids: readonly string[], change: { readonly remove: readonly string[]; readonly add: string }): WriteResult;
 }
 
 /** A scope: everything, what is in no group, or one group. */
@@ -198,7 +227,8 @@ export interface ViewState {
   readonly messages: readonly Message[];
 }
 
-export interface ViewModel<R extends object = Record<string, unknown>> {
+/** A view model whose `dispatch` answers `D`: see {@link ViewModel} and {@link AsyncViewModel}. */
+export interface ViewModelOf<R extends object, D> {
   readonly view: ViewConfig;
   state(): ViewState;
   /** The items in scope that match the filter. */
@@ -216,7 +246,12 @@ export interface ViewModel<R extends object = Record<string, unknown>> {
   /** The triage queue (what is in no group, one at a time): empty and without a current item outside a triage lens. */
   triage(): TriageState<R>;
   commands(): readonly CommandInfo[];
-  dispatch(id: string, args?: Readonly<Record<string, unknown>>): CommandResult;
+  /** Run a command. Over an asynchronous port a write answers with a Promise, and waits for the write before it. */
+  dispatch(id: string, args?: Readonly<Record<string, unknown>>): D;
+  /** Resolves when no write is in flight or waiting (at once over a synchronous port). */
+  settled(): Promise<void>;
+  /** A write is in flight or waiting (never over a synchronous port). Subscribers are told when it changes. */
+  busy(): boolean;
   subscribe(listener: () => void): () => void;
   /** Read the port again (it changed without saying so). */
   refresh(): void;
@@ -230,6 +265,12 @@ export interface ViewModel<R extends object = Record<string, unknown>> {
   applySavedView(saved: SavedView): void;
 }
 
+/** The model over a {@link CollectionPort}: every command answers in the same tick. */
+export interface ViewModel<R extends object = Record<string, unknown>> extends ViewModelOf<R, CommandResult> {}
+
+/** The model over an {@link AsyncCollectionPort}: a write answers with a Promise. Renderers take this, the wider type. */
+export interface AsyncViewModel<R extends object = Record<string, unknown>> extends ViewModelOf<R, MaybePromise<CommandResult>> {}
+
 export interface ViewModelOptions {
   readonly scope?: Scope;
   readonly filterText?: string;
@@ -240,6 +281,8 @@ export interface ViewModelOptions {
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 /** The ids of the two scopes that are not groups, in a saved view's `scope.group` and in `scopes()`; a command may also pass a `Scope` value, which cannot clash with a group. */
 const UNFILED = '(unfiled)';
+/** The commands that write through the port. */
+const WRITES = new Set(['tag', 'untag', 'toggle-tag', 'tag-new', 'create-item', 'triage-assign', 'move-to-column', 'remove-from-scope', 'delete', 'revert']);
 const ALL = '(all)';
 
 /** An inverse the model composed from two the port made. */
@@ -250,12 +293,50 @@ class Composite {
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const own = (args: Record<string, unknown>, key: string): unknown => (Object.hasOwn(args, key) ? args[key] : undefined);
 
-/** Build the model of one view over a port. */
+const isThenable = (v: unknown): v is PromiseLike<unknown> => typeof (v as { then?: unknown } | null)?.then === 'function';
+
+/** What a write acts on, fixed when it is dispatched (ADR 0004 §3). */
+interface WriteContext {
+  readonly ids: readonly string[];
+  readonly scope: Scope;
+  /** The groups a new item goes in: the scope's group when it is a static one. */
+  readonly into: readonly string[];
+  /** `triage-assign`: the item shown when it was dispatched. */
+  readonly triageItem?: string;
+}
+
+/** A write command: yields each port write, receives its result, returns what the command answers. */
+type WriteSteps<T> = Generator<MaybePromise<WriteResult>, T, WriteResult>;
+
+/**
+ * Run a write command's steps: synchronously while the port answers synchronously, awaiting from the
+ * first Promise on (ADR 0004 §2). A synchronous port therefore runs exactly as if there were no runner.
+ */
+function drive<T>(steps: WriteSteps<T>): MaybePromise<T> {
+  let next = steps.next();
+  while (!next.done) {
+    const value = next.value;
+    if (isThenable(value)) {
+      return (async () => {
+        let step = steps.next(await value);
+        while (!step.done) step = steps.next(await step.value);
+        return step.value;
+      })();
+    }
+    next = steps.next(value);
+  }
+  return next.value;
+}
+
+/** Build the model of one view over a port. Over a synchronous port every command answers in the same tick. */
+export function createViewModel<R extends object = Record<string, unknown>>(port: CollectionPort<R>, view: ViewConfig, options?: ViewModelOptions): ViewModel<R>;
+/** Build the model of one view over a port whose writes may answer later: a write command answers with a Promise. */
+export function createViewModel<R extends object = Record<string, unknown>>(port: AsyncCollectionPort<R>, view: ViewConfig, options?: ViewModelOptions): AsyncViewModel<R>;
 export function createViewModel<R extends object = Record<string, unknown>>(
-  port: CollectionPort<R>,
+  port: AsyncCollectionPort<R>,
   view: ViewConfig,
   options: ViewModelOptions = {},
-): ViewModel<R> {
+): AsyncViewModel<R> {
   let scope: Scope = options.scope ?? { kind: 'all' };
   let filterText = options.filterText ?? '';
   let mode: 'ids' | 'query' = 'ids';
@@ -310,9 +391,11 @@ export function createViewModel<R extends object = Record<string, unknown>>(
       skipOrder = skipOrder.filter((i) => unfiled.has(i));
     }
   };
-  const stop = port.subscribe?.(() => {
+  /** The results this model's own writes got back: a port notice naming one of them is not someone else's change. */
+  const mine = new WeakSet<object>();
+  const stop = port.subscribe?.((change) => {
     dataChanged();
-    lastInverse = undefined; // someone else wrote: a snapshot inverse would wipe their change
+    if (!(change?.origin && mine.has(change.origin))) lastInverse = undefined; // someone else wrote: a snapshot inverse would wipe their change
     changed();
   });
 
@@ -448,12 +531,42 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     return out;
   };
   const wrote = (r: WriteResult): boolean => r.succeeded.length > 0 || r.created !== undefined;
-  const safe = (verb: string, run: () => WriteResult): WriteResult => {
+  /** A write that throws, or answers with a Promise that rejects, is a failed write. */
+  const safe = (verb: string, run: () => MaybePromise<WriteResult>): MaybePromise<WriteResult> => {
+    const failed = (error: unknown): WriteResult => ({ ok: false, succeeded: [], failed: [{ id: '', code: 'error', message: `${verb} failed: ${error instanceof Error ? error.message : String(error)}` }] });
+    const kept = (x: WriteResult): WriteResult => {
+      if (x !== null && typeof x === 'object') mine.add(x);
+      return x;
+    };
     try {
-      return run();
+      const r = run();
+      return isThenable(r) ? Promise.resolve(r).then(kept, failed) : kept(r);
     } catch (error) {
-      return { ok: false, succeeded: [], failed: [{ id: '', code: 'error', message: `${verb} failed: ${error instanceof Error ? error.message : String(error)}` }] };
+      return failed(error);
     }
+  };
+  // ---- one write at a time (ADR 0004 §3): the last write in flight or waiting, if any ----
+  let tail: Promise<void> | undefined;
+  /** Ids a delete waiting or in flight is acting on. */
+  const deleting = new Set<string>();
+  const enqueue = (make: () => WriteSteps<CommandResult>): MaybePromise<CommandResult> => {
+    const wasBusy = tail !== undefined;
+    const result = tail ? tail.then(() => drive(make())) : drive(make());
+    if (!isThenable(result)) return result;
+    // registered before the caller's own callbacks, so busy() is already false when the last result reaches them
+    const idle = (): void => {
+      if (tail === done) {
+        tail = undefined;
+        changed(); // busy() turned false
+      }
+    };
+    const done: Promise<void> = Promise.resolve(result).then(idle, (error: unknown) => {
+      console.error('polytag: a command failed', error); // a bug, not a refused write (those are results)
+      idle();
+    });
+    tail = done;
+    if (!wasBusy) changed(); // busy() turned true
+    return result;
   };
   const finish = (r: WriteResult, verb: string, extra: Message[] = []): CommandResult => {
     dataChanged();
@@ -483,21 +596,21 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   const knownGroup = (id: string): boolean => groupInfo(id) !== undefined;
 
   /** Revert an inverse the port made, or one the model composed (parts undone in reverse order). */
-  const revert = (inverse: unknown): WriteResult => {
+  function* revert(inverse: unknown): WriteSteps<WriteResult> {
     if (inverse instanceof Composite) {
       const redo: unknown[] = [];
       let ok = true;
       const failed: PortFailure[] = [];
       for (const part of [...inverse.parts].reverse()) {
-        const r = safe('Undo', () => port.revert(part));
+        const r = yield safe('Undo', () => port.revert(part));
         ok = ok && r.ok;
         failed.push(...r.failed);
         if (r.inverse !== undefined) redo.push(r.inverse);
       }
       return { ok, succeeded: ok ? ['undo'] : [], failed, inverse: issue(new Composite(redo)) };
     }
-    return safe('Undo', () => port.revert(inverse));
-  };
+    return yield safe('Undo', () => port.revert(inverse));
+  }
 
   const parseScope = (args: Record<string, unknown>): Scope | string => {
     const s = own(args, 'scope');
@@ -514,7 +627,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     return knownGroup(g) ? { kind: 'group', group: g } : `there is no group ${JSON.stringify(g)}`;
   };
 
-  const dispatch = (id: string, rawArgs?: Readonly<Record<string, unknown>>): CommandResult => {
+  const dispatch = (id: string, rawArgs?: Readonly<Record<string, unknown>>): MaybePromise<CommandResult> => {
     const args: Record<string, unknown> = isRecord(rawArgs) ? { ...rawArgs } : {};
     // Object.hasOwn on the copy: a prototype's `group` does not count (a spread copies own keys only)
     if (isRecord(rawArgs) && Object.getPrototypeOf(rawArgs) !== Object.prototype && Object.getPrototypeOf(rawArgs) !== null) for (const k of Object.keys(args)) if (!Object.hasOwn(rawArgs, k)) delete args[k];
@@ -568,52 +681,82 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         selectedIds = next;
         return done(dropped.length ? [{ kind: 'info', text: `${plural(dropped.length, 'item')} not in view, not selected`, ids: dropped.slice(0, 20) }] : []);
       }
+      case 'triage-skip': {
+        const t = triage();
+        skipOrder = [...skipOrder.filter((i) => i !== t.current!.id), t.current!.id];
+        return done();
+      }
+      default:
+        if (!WRITES.has(id)) return refuse(`${cmd.label} is not implemented`);
+        {
+          // what the person acted on is fixed now, not when the write gets its turn (ADR 0004 §3)
+          // a delete pressed again while the first is waiting or in flight does not delete the same items twice
+          const acting = id === 'delete' ? ids.filter((i) => !deleting.has(i)) : ids;
+          if (id === 'delete' && acting.length === 0) return refuse('already being deleted');
+          const ctx: WriteContext = { ids: acting, scope, into: scope.kind === 'group' && scopeGroupIsStatic() ? [scope.group] : [], ...(id === 'triage-assign' ? { triageItem: triage().current?.id } : {}) };
+          if (id !== 'delete') return enqueue(() => write(id, args, ctx));
+          for (const i of acting) deleting.add(i);
+          const release = (): void => acting.forEach((i) => deleting.delete(i));
+          const answer = enqueue(() => write(id, args, ctx));
+          if (isThenable(answer)) void Promise.resolve(answer).then(release, release);
+          else release();
+          return answer;
+        }
+    }
+  };
+
+  /** The commands that write through the port, one at a time (ADR 0004 §3). */
+  function* write(id: string, args: Record<string, unknown>, ctx: WriteContext): WriteSteps<CommandResult> {
+    const ids = ctx.ids;
+    /** Take the ids a write acted on out of the selection (what was selected meanwhile stays; a select-all made meanwhile stays one). */
+    const deselect = (): void => {
+      if (mode === 'ids') selectedIds = new Set([...selectedIds].filter((i) => !ids.includes(i)));
+    };
+    switch (id) {
       case 'tag':
       case 'untag': {
         const g = groupArg(args);
         if (!g) return refuse('say which tag');
-        return finish(safe(id, () => (id === 'tag' ? port.tag(ids, g) : port.untag(ids, g))), id === 'tag' ? 'Tag' : 'Untag');
+        return finish(yield safe(id, () => (id === 'tag' ? port.tag(ids, g) : port.untag(ids, g))), id === 'tag' ? 'Tag' : 'Untag');
       }
       case 'toggle-tag': {
         const g = groupArg(args);
-        const t = tagging().find((x) => x.group === g);
-        if (!g || !t) return refuse('say which tag');
-        return finish(safe('Tag', () => (t.state === 'all' ? port.untag(ids, g) : port.tag(ids, g))), 'Tag');
+        if (!g || !knownGroup(g)) return refuse('say which tag');
+        // tag or untag: decided over the items it was dispatched for, from the data as the writes before it left it
+        const { chips } = snapshot();
+        const all = ids.length > 0 && ids.every((i) => (chips.get(i) ?? []).some((c) => isStaticChip(c) && c.group === g));
+        return finish(yield safe('Tag', () => (all ? port.untag(ids, g) : port.tag(ids, g))), 'Tag');
       }
       case 'tag-new': {
         const raw = own(args, 'name');
         const name = typeof raw === 'string' ? raw.trim() : '';
         if (!name) return refuse('a tag needs a name');
         const existing = snapshot().groups.find((g) => (g.label ?? g.id).toLowerCase() === name.toLowerCase());
-        const made = existing ? undefined : safe('New tag', () => port.createGroup(name));
+        const made = existing ? undefined : yield safe('New tag', () => port.createGroup(name));
         if (made && (!made.ok || made.created === undefined)) return finish(made, 'New tag');
         const group = existing?.id ?? made!.created!;
         if (ids.length === 0) return finish(made ?? { ok: true, succeeded: [], failed: [] }, 'New tag');
-        const tagged = safe('Tag', () => port.tag(ids, group));
+        const tagged = yield safe('Tag', () => port.tag(ids, group));
         const parts = [made?.inverse, tagged.succeeded.length ? tagged.inverse : undefined].filter((p) => p !== undefined);
         return finish({ ...tagged, created: made?.created, inverse: parts.length ? new Composite(parts) : undefined }, 'Tag');
       }
       case 'create-item': {
         const given = own(args, 'record');
         const { id: _id, groups: _groups, ...record } = (isRecord(given) ? given : {}) as Record<string, unknown>;
-        const into = scope.kind === 'group' && scopeGroupIsStatic() ? [scope.group] : [];
-        const outside: Message[] = scope.kind === 'group' && into.length === 0 ? [{ kind: 'info', text: `the new item is outside ${groupLabel(scope.group)}: that group is computed` }] : [];
-        return finish(safe('New item', () => port.createItem(record as Partial<R>, { groups: into })), 'New item', outside);
-      }
-      case 'triage-skip': {
-        const t = triage();
-        skipOrder = [...skipOrder.filter((i) => i !== t.current!.id), t.current!.id];
-        return done();
+        const into = ctx.into;
+        const outside: Message[] = ctx.scope.kind === 'group' && into.length === 0 ? [{ kind: 'info', text: `the new item is outside ${groupLabel(ctx.scope.group)}: that group is computed` }] : [];
+        return finish(yield safe('New item', () => port.createItem(record as Partial<R>, { groups: into })), 'New item', outside);
       }
       case 'triage-assign': {
-        const t = triage();
+        const item = ctx.triageItem; // the item the person saw when they filed it
         const g = groupArg(args);
         const info = g ? groupInfo(g) : undefined;
+        if (item === undefined) return refuse('there is nothing to file');
         if (!g || !info || info.smart) return refuse(g ? `${JSON.stringify(g)} is not a tag you can file under` : 'say which tag');
-        const r = safe('Triage', () => port.tag([t.current!.id], g));
+        const r = yield safe('Triage', () => port.tag([item], g));
         if (r.ok && r.succeeded.length) {
-          doneIds.push(t.current!.id);
-          if (r.inverse !== undefined) triageInverses.set(r.inverse, t.current!.id);
+          doneIds.push(item);
+          if (r.inverse !== undefined) triageInverses.set(r.inverse, item);
         }
         return finish(r, 'Triage');
       }
@@ -631,7 +774,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         const note: Message[] = dropped.length && ids.some((i) => heldIn(i).length > 1) ? [{ kind: 'info', text: `removed ${[...new Set(ids.filter((i) => heldIn(i).length > 1).flatMap((i) => heldIn(i).filter((g) => g !== target).map((g) => groupLabel(g))))].join(', ')} from items that held several ${family} tags` }] : [];
         const others = familyGroups.map((g) => g.id).filter((g) => g !== target);
         if (port.retag) {
-          const r = safe('Move', () => port.retag!(ids, { remove: others, add: target }));
+          const r = yield safe('Move', () => port.retag!(ids, { remove: others, add: target }));
           return finish(r, 'Move', note);
         }
         const parts: unknown[] = [];
@@ -641,14 +784,14 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         for (const gid of others) {
           const holders = ids.filter((i) => was.get(i)!.includes(gid));
           if (!holders.length) continue;
-          const r = safe('Move', () => port.untag(holders, gid));
+          const r = yield safe('Move', () => port.untag(holders, gid));
           failed.push(...r.failed);
           if (r.succeeded.length) {
             untagged.push(...r.succeeded);
             if (r.inverse !== undefined) parts.push(r.inverse);
           }
         }
-        const tagged = safe('Move', () => port.tag(ids, target));
+        const tagged = yield safe('Move', () => port.tag(ids, target));
         failed.push(...tagged.failed);
         if (tagged.succeeded.length && tagged.inverse !== undefined) parts.push(tagged.inverse);
         const now = new Set([...tagged.succeeded, ...ids.filter((i) => was.get(i)!.includes(target))]);
@@ -658,7 +801,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         for (const gid of others) {
           const back = stranded.filter((i) => was.get(i)!.includes(gid));
           if (!back.length) continue;
-          const r = safe('Move', () => port.tag(back, gid));
+          const r = yield safe('Move', () => port.tag(back, gid));
           if (r.succeeded.length && r.inverse !== undefined) parts.push(r.inverse);
           if (r.failed.length || !r.ok) failed.push({ id: back[0]!, code: 'violation', message: `${back.join(', ')} lost ${groupLabel(gid)} and could not get it back` });
           else messagesExtra.push({ kind: 'info', text: `${back.join(', ')} stayed in ${groupLabel(gid)}: it could not move`, ids: back });
@@ -667,16 +810,15 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         return finish({ ok: failed.length === 0, succeeded, failed, inverse: parts.length ? new Composite(parts) : undefined }, 'Move', messagesExtra);
       }
       case 'remove-from-scope': {
-        const g = (scope as { group: string }).group;
-        const r = safe('Remove', () => port.untag(ids, g));
-        mode = 'ids';
-        selectedIds = new Set();
+        if (ctx.scope.kind !== 'group') return refuse('only inside a group');
+        const g = ctx.scope.group; // the group the person was in when they asked
+        const r = yield safe('Remove', () => port.untag(ids, g));
+        deselect();
         return finish(r, 'Remove');
       }
       case 'delete': {
-        const r = safe('Delete', () => port.deleteItems(ids));
-        mode = 'ids';
-        selectedIds = new Set();
+        const r = yield safe('Delete', () => port.deleteItems(ids));
+        deselect();
         return finish(r, 'Delete');
       }
       case 'revert': {
@@ -686,7 +828,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         // an inverse is a capability: only one this model handed out, or one the port vouches for
         const vouched = typeof inverse === 'object' && (issued.has(inverse) || port.isInverse?.(inverse) === true);
         if (!vouched) return refuse('that is not something this view can undo');
-        const out = finish(revert(inverse), 'Undo');
+        const out = finish(yield* revert(inverse), 'Undo');
         const filed = triageInverses.get(inverse);
         if (out.ok && filed !== undefined) {
           const at = doneIds.lastIndexOf(filed);
@@ -697,9 +839,9 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         return out;
       }
       default:
-        return refuse(`${cmd.label} is not implemented`);
+        return refuse(`${id} is not a write`);
     }
-  };
+  }
 
   const textMatches = (row: ItemRow<R>): boolean => {
     const needle = filterText.trim().toLowerCase();
@@ -787,6 +929,10 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     timeline: timelineView,
     commands,
     dispatch,
+    async settled() {
+      while (tail) await tail;
+    },
+    busy: () => tail !== undefined,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

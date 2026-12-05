@@ -28,7 +28,8 @@
 
 import { boardOf } from './board.js';
 import { datetimeAttr, formatTime, undatedText, yearsOf } from './timeline.js';
-import type { ItemRow, ViewModel } from './model.js';
+import type { AsyncViewModel, ItemRow } from './model.js';
+import { whenDone } from './when-done.js';
 
 export interface RenderLayoutOptions<R extends object = Record<string, unknown>> {
   /** Chips shown on an item before `+N`. Default 3. */
@@ -110,7 +111,7 @@ function periodTitle(p: CalendarPeriod): string {
 }
 
 /** Draw the layout of `model` into `el`. */
-export function renderLayout<R extends object>(el: Element, model: ViewModel<R>, options: RenderLayoutOptions<R> = {}): LayoutHandle {
+export function renderLayout<R extends object>(el: Element, model: AsyncViewModel<R>, options: RenderLayoutOptions<R> = {}): LayoutHandle {
   mounted.get(el)?.destroy();
   const doc = el.ownerDocument;
   const maxChips = options.maxChips ?? 3;
@@ -515,6 +516,7 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     }
   };
 
+  let creating = false; // a create-item write is in flight
   const onClick = (event: Event): void => {
     const target = event.target as Element | null;
     if (!alive || !target || typeof target.closest !== 'function') return;
@@ -572,12 +574,20 @@ export function renderLayout<R extends object>(el: Element, model: ViewModel<R>,
     if (button && !(button as HTMLButtonElement).disabled) {
       const id = button.getAttribute('data-command')!;
       if (id === 'create-item') {
-        const title = titleInput.value.trim();
-        const result = model.dispatch('create-item', { record: newRecord(title || 'Untitled') });
-        if (result.ok) {
-          typedTitle = '';
-          titleInput.value = '';
-        }
+        if (creating) return; // one press, one item, even while the write is in flight
+        const sent = titleInput.value;
+        const title = sent.trim();
+        creating = true;
+        button.setAttribute('aria-busy', 'true');
+        whenDone(model.dispatch('create-item', { record: newRecord(title || 'Untitled') }), (result) => {
+          creating = false;
+          button.removeAttribute('aria-busy');
+          // clear only what was sent: text typed while the write was in flight stays
+          if (result.ok && titleInput.value === sent) {
+            typedTitle = '';
+            titleInput.value = '';
+          }
+        });
       } else model.dispatch(id);
     }
   };
