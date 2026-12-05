@@ -27,7 +27,8 @@
  */
 
 import { releaseLayout, renderLayout, type LayoutHandle } from './layout-dom.js';
-import type { Chip, ItemRow, ScopeEntry, ViewModel } from './model.js';
+import type { AsyncViewModel, Chip, ItemRow, ScopeEntry } from './model.js';
+import { whenDone } from './when-done.js';
 
 export interface RenderShellOptions<R extends object = Record<string, unknown>> {
   /** The profile of the group space (`filesystem`, `polyhierarchy`, `flatTags`...): what `navigator: auto` follows. */
@@ -60,7 +61,7 @@ const isTextTarget = (t: EventTarget | null): boolean => {
 };
 
 /** Draw the shell of `model` into `el`. */
-export function renderShell<R extends object>(el: Element, model: ViewModel<R>, options: RenderShellOptions<R> = {}): ShellHandle {
+export function renderShell<R extends object>(el: Element, model: AsyncViewModel<R>, options: RenderShellOptions<R> = {}): ShellHandle {
   mountedShells.get(el)?.destroy();
   releaseLayout(el);
   const doc = el.ownerDocument;
@@ -247,11 +248,16 @@ export function renderShell<R extends object>(el: Element, model: ViewModel<R>, 
     drawInspector();
   };
 
+  let adding = false; // a tag-new write is in flight
   const addTag = (): void => {
-    const name = newTagInput.value.trim();
-    if (!name) return;
-    const result = model.dispatch('tag-new', { name });
-    if (result.ok) newTagInput.value = '';
+    const sent = newTagInput.value;
+    const name = sent.trim();
+    if (!name || adding) return; // one press, one tag, even while the write is in flight
+    adding = true;
+    whenDone(model.dispatch('tag-new', { name }), (result) => {
+      adding = false;
+      if (result.ok && newTagInput.value === sent) newTagInput.value = ''; // text typed meanwhile stays
+    });
   };
 
   let composing = false;
