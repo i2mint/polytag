@@ -1,0 +1,17 @@
+{
+  "light": {
+    "accent": "#2f5d50",
+    "accent_fg": "#ffffff",
+    "ring": "#2f5d50"
+  },
+  "dark": {
+    "accent": "#7fc4ad",
+    "accent_fg": "#0e0e10",
+    "ring": "#7fc4ad"
+  },
+  "fonts": {
+    "heading": "Geist Sans",
+    "body": "Geist Sans",
+    "mono": "Geist Mono"
+  }
+}

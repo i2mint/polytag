@@ -203,3 +203,56 @@ describe('the model: undo is a capability, not a free-for-all', () => {
     expect(model.commands().find((c) => c.id === 'revert')!.enabled).toBe(false);
   });
 });
+
+describe('the selection bar (i2mint/polytag#63)', () => {
+  it('Clear selection, Remove and Delete sit in their own bar, shown only while something is selected', () => {
+    const { el } = mount();
+    const bar = $(el, '[data-selection-bar]');
+    expect(bar.hidden).toBe(true);
+    expect([...$(el, '[data-commands]').querySelectorAll('[data-command]')].map((b) => b.getAttribute('data-command'))).not.toContain('delete');
+    expect($(el, 'input[data-new-title]').hidden).toBe(false);
+    box(el, 'a').click();
+    expect(bar.hidden).toBe(false);
+    // in the toolbar row, in place of the new-item box: the rows below do not move
+    expect(bar.parentElement).toBe($(el, '[data-toolbar]'));
+    expect($(el, 'input[data-new-title]').hidden).toBe(true);
+    expect($(el, 'button[data-command="create-item"]').hidden).toBe(true);
+    // in All items, Remove from the group can never apply: not listed
+    expect([...bar.querySelectorAll('[data-command]')].map((b) => b.getAttribute('data-command'))).toEqual(['clear-selection', 'delete']);
+    expect($(el, 'button[data-command="delete"]').textContent).toBe('Delete 1 item');
+    $(el, 'button[data-command="clear-selection"]').click();
+    expect(bar.hidden).toBe(true);
+    expect($(el, 'input[data-new-title]').hidden).toBe(false);
+    expect($(el, 'button[data-command="create-item"]').hidden).toBe(false);
+  });
+
+  it('when the bar goes with the selection, the focus goes to the items, not to the page', () => {
+    const { el } = mount();
+    box(el, 'a').click();
+    const clear = $(el, 'button[data-command="clear-selection"]');
+    clear.focus();
+    clear.click();
+    expect($(el, '[data-selection-bar]').hidden).toBe(true);
+    expect((document.activeElement as HTMLElement).matches('input[data-row-select]')).toBe(true);
+  });
+
+  it('inside a group the bar has Remove from it too', () => {
+    const { el, model } = mount();
+    const g = model.groups()[0]!.id;
+    model.dispatch('set-scope', { scope: { kind: 'group', group: g } });
+    box(el, el.querySelector('input[data-row-select]')!.getAttribute('data-row-select')!).click();
+    expect([...$(el, '[data-selection-bar]').querySelectorAll('[data-command]')].map((b) => b.getAttribute('data-command'))).toEqual(['clear-selection', 'remove-from-scope', 'delete']);
+  });
+
+  it('a smart group has no Remove in the bar: nothing is in it by hand', () => {
+    const port = memoryPort(structuredClone(ITEMS), structuredClone(GROUPS), { smartMembers: { recent: ['a'] } });
+    const model = createViewModel(port, lens);
+    const el = document.createElement('div');
+    document.body.append(el);
+    renderLayout(el, model);
+    model.dispatch('set-scope', { scope: { kind: 'group', group: 'recent' } });
+    box(el, 'a').click();
+    expect($(el, '[data-selection-bar]').hidden).toBe(false);
+    expect([...$(el, '[data-selection-bar]').querySelectorAll('[data-command]')].map((b) => b.getAttribute('data-command'))).toEqual(['clear-selection', 'delete']);
+  });
+});
