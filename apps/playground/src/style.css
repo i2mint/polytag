@@ -23,3 +23,11 @@ button[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
 select, input, textarea { max-width: 100%; min-width: 0; }
 .field, .row > * { min-width: 0; }
 .live { overflow-x: auto; }
+/* design review follow-up (#63): empty sections take no room; chips read as separate tags; disabled layouts come last with their reason as a caption */
+section:empty { display: none; }
+[data-chips] { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; margin-left: 0.4rem; }
+[data-chip], [data-chips-more] { padding: 0 0.5rem; border: 1px solid var(--line); border-radius: 999px; font-size: 0.85rem; white-space: nowrap; }
+[data-chips-more] { color: var(--muted); }
+.menu li[data-enabled='false'] { order: 1; display: grid; }
+.menu li[data-enabled='false'] .why { display: block; color: var(--muted); font-size: 0.85rem; padding: 0.15rem 0.25rem 0; }
+.live ul[role='tree'], .live nav ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem; }
