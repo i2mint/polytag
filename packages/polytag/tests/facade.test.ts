@@ -257,3 +257,13 @@ describe('the seed is validated', () => {
     await expect(polytag({} as never)).rejects.toThrow(/data/);
   });
 });
+
+describe('toCode with a backend that is not a default one', () => {
+  it('says to register its descriptor and pass the catalog and env.live to open', async () => {
+    const code = (await polytag({ data: { text: CSV }, backend: { name: 's3', options: { bucket: 'b' } } })).toCode();
+    expect(code).toMatch(/'s3' is not a default backend: register its descriptor .*fromProviderDescriptor.* app\.open\(el, \{ catalog, contentCatalog, env \}\)/);
+    const both = (await polytag({ data: { text: CSV }, backend: { name: 'bifurcated', options: { metadata: { name: 'records' }, content: { name: 'blobs' } } } })).toCode();
+    expect(both).toMatch(/'records', 'blobs' are not default backends/);
+    expect((await polytag({ data: { text: CSV }, backend: { name: 'bifurcated', options: { metadata: { name: 'localStorage' }, content: { name: 'inMemory' } } } })).toCode()).not.toMatch(/not a default/);
+  });
+});

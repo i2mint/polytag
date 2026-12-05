@@ -53,12 +53,24 @@ export interface BackendEnv {
   readonly fetch?: FetchLike;
   /** A file system (Node): `import { promises } from 'node:fs'`. */
   readonly fs?: FsLike;
+  /**
+   * Live options by backend name: what is not data (a configured `S3Client`, a callback), e.g.
+   * `{ s3: { client } }`. Supplied in code, never in a backend's options, so never in the exported
+   * code, a share link or a log (ADR 0003 §3).
+   */
+  readonly live?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 }
 
 /** One JSON document, loaded and saved. `load` is `undefined` when nothing is stored yet. */
 export interface DocumentStore {
   load(): Promise<unknown | undefined>;
   save(document: unknown): Promise<void>;
+  /**
+   * How a stale writer is caught: `atomic` (the medium checks and writes in one step: an ETag, a
+   * conditional update), `between-saves` (a change made since the last read is refused, two writers
+   * racing inside one save are not). Absent: not said.
+   */
+  readonly conflicts?: 'atomic' | 'between-saves';
 }
 
 export type Runtime = 'browser' | 'node' | 'any';
@@ -67,13 +79,20 @@ export type Runtime = 'browser' | 'node' | 'any';
 export interface OptionField {
   readonly name: string;
   readonly label: string;
-  readonly type: 'string' | 'number' | 'boolean' | 'headers';
+  /** `json`: any other value (a list, an object), typed as JSON. */
+  readonly type: 'string' | 'number' | 'boolean' | 'headers' | 'json';
   readonly required?: boolean;
+  /** One sentence for a form's hint. */
+  readonly description?: string;
   /** A credential: masked in forms, never in exported code, links or logs. */
   readonly secret?: boolean;
 }
 
-export interface BackendDescriptor<O = Record<string, unknown>> {
+/**
+ * A backend described as data. `S` is what it makes: a {@link DocumentStore} (the default), or a
+ * {@link ContentStore} for a content backend (`ContentBackendDescriptor`).
+ */
+export interface BackendDescriptor<O = Record<string, unknown>, S = DocumentStore> {
   readonly name: string;
   readonly label: string;
   readonly runtimes: readonly Runtime[];
@@ -82,7 +101,7 @@ export interface BackendDescriptor<O = Record<string, unknown>> {
   supports(env: BackendEnv): boolean;
   /** Validate options (throw an Error that names every problem). */
   parse(options: unknown): O;
-  create(options: O, env: BackendEnv): Promise<DocumentStore>;
+  create(options: O, env: BackendEnv): Promise<S>;
 }
 
 const problems = (error: z.ZodError): string => error.issues.map((i) => `${i.path.length ? `${i.path.join('.')}: ` : ''}${i.message}`).join('; ');
@@ -100,7 +119,7 @@ const inMemory: BackendDescriptor<Record<string, never>> = {
   supports: () => true,
   parse: (o) => parseWith(z.strictObject({}), o, 'inMemory') as Record<string, never>,
   create: async () => {
-    let doc: unknown;
+    let doc: unknown; // nobody else can reach it: there is no stale writer to catch
     return {
       load: async () => (doc === undefined ? undefined : structuredClone(doc)),
       save: async (d) => {
@@ -124,6 +143,7 @@ const localStorageBackend: BackendDescriptor<z.infer<typeof localStorageOptions>
     // the raw text we last read or wrote: a write is refused if the stored text is no longer that
     let known: string | null | undefined;
     return {
+      conflicts: 'between-saves',
       load: async () => {
         const raw = storage.getItem(storageKey);
         known = raw;
@@ -176,6 +196,7 @@ const fsBackend: BackendDescriptor<z.infer<typeof fsOptions>> = {
     let known: string | null | undefined;
     let counter = 0;
     return {
+      conflicts: 'between-saves',
       load: async () => {
         const raw = await read();
         known = raw;
@@ -301,6 +322,7 @@ const httpBackend: BackendDescriptor<z.infer<typeof httpOptions>> = {
       }
     };
     return {
+      conflicts: 'atomic', // the server checks If-Match / If-None-Match
       load: async () => {
         const { reply, text } = await request('GET');
         if (reply.status === 404) {
@@ -339,12 +361,12 @@ export function defaultBackends(): Registry<BackendDescriptor<any>> {
 }
 
 /** The descriptors the environment can run, optionally only those for one runtime. */
-export function listBackends(catalog: Registry<BackendDescriptor<any>>, env: BackendEnv, { runtime }: { readonly runtime?: 'browser' | 'node' } = {}): BackendDescriptor<any>[] {
+export function listBackends<S = DocumentStore>(catalog: Registry<BackendDescriptor<any, S>>, env: BackendEnv, { runtime }: { readonly runtime?: 'browser' | 'node' } = {}): BackendDescriptor<any, S>[] {
   return catalog.list().filter((d) => d.supports(env) && (!runtime || d.runtimes.includes('any') || d.runtimes.includes(runtime)));
 }
 
-/** The document store of the named backend, options validated. */
-export async function createBackend(catalog: Registry<BackendDescriptor<any>>, name: string, options: unknown, env: BackendEnv): Promise<DocumentStore> {
+/** The store of the named backend (a document store, or a content store from a content catalog), options validated. */
+export async function createBackend<S = DocumentStore>(catalog: Registry<BackendDescriptor<any, S>>, name: string, options: unknown, env: BackendEnv): Promise<S> {
   const d = catalog.get(name);
   if (!d) throw new Error(`unknown backend '${name}'; the backends are: ${catalog.list().map((x) => x.name).join(', ')}`);
   if (!d.supports(env)) throw new Error(`the backend '${name}' (${d.label}) is not available in this environment`);

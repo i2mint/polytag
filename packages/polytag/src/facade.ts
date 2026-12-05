@@ -31,7 +31,7 @@
  */
 
 import { PROFILES, createGroupSpace, inferProfile, resolveProfile, type Edge, type Node } from '@zodal/groups-core';
-import { createBackend, defaultBackends, type BackendDescriptor, type BackendEnv } from './backends/index.js';
+import { createBackend, defaultBackends, defaultContentBackends, type BackendDescriptor, type BackendEnv, type ContentBackendDescriptor, type ContentStore } from './backends/index.js';
 import type { Registry } from './internal/registry.js';
 import { capabilitiesOf } from './capabilities.js';
 import { collectionPortOf, type SeedPort } from './seed-port.js';
@@ -114,6 +114,8 @@ export interface MountedApp {
 export interface OpenedApp extends MountedApp {
   /** True when what the backend holds could not be used: the view shows the app's own data and does not save (so nothing of theirs is overwritten). */
   readonly readOnly: boolean;
+  /** The content store of a `bifurcated` backend (its `content` half), by record id and field; absent otherwise. */
+  readonly content?: ContentStore;
   /** Resolves when the saves asked for so far are done (a failed save is in `onError`, not thrown). */
   flush(): Promise<void>;
 }
@@ -145,6 +147,8 @@ export interface OpenOptions {
   readonly env?: BackendEnv;
   /** Backends to choose from. Default `defaultBackends()`. */
   readonly catalog?: Registry<BackendDescriptor<any>>;
+  /** Content backends to choose from, for the `content` half of a `bifurcated` backend. Default `defaultContentBackends()`. */
+  readonly contentCatalog?: Registry<ContentBackendDescriptor<any>>;
   /** What to do when the stored document is not a usable collection: `readonly` (default) shows the app's own data and never saves; `replace` saves the app's data over it. */
   readonly onInvalidStored?: 'readonly' | 'replace';
   /** More records than this are not drawn (reported, read-only). Default 20000. */
@@ -386,7 +390,12 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
     async open(el, openOptions = {}) {
       if (!config.backend) throw new Error('open needs a backend in the configuration (polytag({ backend: { name, options } })); use mount for an in-memory view');
       let chosen: BackendConfig = config.backend;
-      if (chosen.name === 'bifurcated') chosen = (chosen.options as { metadata: BackendConfig }).metadata; // the document is the metadata
+      let contentConfig: BackendConfig | undefined;
+      if (chosen.name === 'bifurcated') {
+        const parts = chosen.options as { metadata: BackendConfig; content: BackendConfig };
+        chosen = parts.metadata; // the document is the metadata
+        contentConfig = parts.content;
+      }
       const env: BackendEnv = openOptions.env ?? defaultEnv(chosen.name);
       const report = (error: unknown): void => {
         const e = error instanceof Error ? error : new Error(String(error));
@@ -397,6 +406,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         }
       };
       const store = await createBackend(openOptions.catalog ?? defaultBackends(), chosen.name, chosen.options, env);
+      const content = contentConfig ? await createBackend(openOptions.contentCatalog ?? defaultContentBackends(), contentConfig.name, contentConfig.options, openOptions.env ?? defaultEnv(contentConfig.name)) : undefined;
       const wanted = openOptions.space ?? (spaces.groups ? 'groups' : names[0]);
       const maxRecords = openOptions.maxRecords ?? 20_000;
       let seed = collection;
@@ -491,6 +501,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       return {
         ...mounted,
         readOnly,
+        ...(content ? { content } : {}),
         flush: async () => {
           await Promise.resolve();
           await chain;
@@ -600,6 +611,11 @@ function exportCode(x: ExportInput): string {
     `  view: ${x.viewId ? quote(x.viewId) : literal(x.view, ['view'], 1, open, 'view')},`,
   ];
   const vars = env.list();
+  const documents = new Set(defaultBackends().list().map((d) => d.name));
+  const contents = new Set(defaultContentBackends().list().map((d) => d.name));
+  const halves = x.backend?.name === 'bifurcated' ? (x.backend.options as { metadata?: BackendConfig; content?: BackendConfig } | undefined) : undefined;
+  const named: [string | undefined, Set<string>][] = !x.backend ? [] : halves ? [[halves.metadata?.name, documents], [halves.content?.name, contents]] : [[x.backend.name, documents]];
+  const extra = [...new Set(named.filter((e): e is [string, Set<string>] => typeof e[0] === 'string' && !e[1].has(e[0])).map(([n]) => n))];
   return [
     `import { polytag } from 'polytag';`,
     `import { readFile } from 'node:fs/promises';`,
@@ -608,6 +624,7 @@ function exportCode(x: ExportInput): string {
       ? `const seed = JSON.parse(await readFile('seed.json', 'utf8')); // your CollectionSeed: records and named spaces`
       : `const text = await readFile('data.txt', 'utf8'); // the text that was read`,
     ...(vars.length ? [``, `// Set these environment variables before running: ${vars.join(', ')}`] : []),
+    ...(extra.length ? [``, `// ${extra.map((n) => `'${n}'`).join(', ')} ${extra.length > 1 ? 'are not default backends' : 'is not a default backend'}: register ${extra.length > 1 ? 'their descriptors' : 'its descriptor'} in a catalog (polytag/providers: fromProviderDescriptor, contentFromProviderDescriptor) and pass it, with any live client as env.live, to app.open(el, { catalog, contentCatalog, env })`] : []),
     ``,
     `const app = await polytag({`,
     ...parts,

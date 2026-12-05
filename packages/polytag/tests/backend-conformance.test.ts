@@ -9,6 +9,33 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BackendConflictError, createBackend, defaultBackends, type BackendEnv } from '../src/backends/index.js';
 import { polytag } from '../src/index.js';
+import { createInMemoryProvider, type DataProvider } from '@zodal/store';
+import { defineProviderDescriptor } from '@zodal/store/descriptor';
+import { z } from 'zod';
+import { fromProviderDescriptor } from '../src/providers/index.js';
+
+/** A record provider adapted through its descriptor, the records shared through a live `client` (ADR 0003). */
+const recordsDescriptor = (name: string) =>
+  defineProviderDescriptor({
+    name,
+    label: name,
+    source: { module: 'test', export: name },
+    runtime: 'any',
+    options: z.object({ client: z.custom<DataProvider<any>>((v) => typeof (v as { getOne?: unknown } | null)?.getOne === 'function'), table: z.string() }),
+    create: (o) => o.client,
+  });
+/** The same provider with its conditional writes hidden: the revision-field path. */
+const unversioned = (p: DataProvider<any>): DataProvider<any> => {
+  const { getVersioned: _g, updateIfVersion: _u, deleteIfVersion: _d, ...rest } = p;
+  return { ...rest, getCapabilities: () => ({ ...p.getCapabilities!(), versioned: false }) };
+};
+/** The default catalog plus the two adapted providers. */
+const catalogWithProviders = () => {
+  const c = defaultBackends();
+  c.register(fromProviderDescriptor(recordsDescriptor('records')));
+  c.register(fromProviderDescriptor(recordsDescriptor('recordsUnversioned')));
+  return c;
+};
 
 const CSV = 'id;categories\nnotes;\ncarbonara;italian|quick\nmargherita;italian|vegetarian\n';
 
@@ -58,11 +85,15 @@ const media = (): Medium[] => {
   const fs = fsMedium();
   const fetch = httpMedium();
   const own: BackendEnv = {};
+  const records = createInMemoryProvider([]);
+  const plain = unversioned(createInMemoryProvider([]));
   return [
     { name: 'inMemory', options: {}, env: () => own },
     { name: 'localStorage', options: { storageKey: 'doc' }, env: () => ({ storage }) },
     { name: 'http', options: { url: 'https://example.org/doc' }, env: () => ({ fetch: fetch as never }) },
     { name: 'fs', options: { path: '/data/doc.json' }, env: () => ({ fs }) },
+    { name: 'records', options: { table: 'docs' }, env: () => ({ live: { records: { client: records } } }) },
+    { name: 'recordsUnversioned', options: { table: 'docs' }, env: () => ({ live: { recordsUnversioned: { client: plain } } }) },
   ];
 };
 
@@ -82,7 +113,7 @@ describe.each(media().map((m) => m.name))('conformance: %s', (name) => {
     m = media().find((x) => x.name === name)!; // a fresh medium for each case
   });
   const env = () => m.env!();
-  const open = () => createBackend(defaultBackends(), name, m.options, env());
+  const open = () => createBackend(catalogWithProviders(), name, m.options, env());
 
   it('has nothing stored yet, then keeps a document and gives a copy back', async () => {
     const store = await open();
@@ -119,7 +150,7 @@ describe.each(media().map((m) => m.name))('conformance: %s', (name) => {
   it('the view over the backend files an item, and the next open of the same data sees it', async () => {
     const make = () => polytag({ data: { text: CSV }, backend: { name, options: m.options } });
     const sharedEnv = env();
-    const first = await (await make()).open(el(), { env: sharedEnv });
+    const first = await (await make()).open(el(), { env: sharedEnv, catalog: catalogWithProviders() });
     first.model.dispatch('select', { ids: ['notes'] });
     first.model.dispatch('toggle-tag', { group: 'italian' });
     await first.flush();
@@ -127,7 +158,7 @@ describe.each(media().map((m) => m.name))('conformance: %s', (name) => {
     expect(filed(first.toSeed() as never)).toBe(true);
     first.destroy();
     if (!shared) return;
-    const second = await (await make()).open(el(), { env: env() });
+    const second = await (await make()).open(el(), { env: env(), catalog: catalogWithProviders() });
     expect(filed(second.toSeed() as never)).toBe(true);
     second.destroy();
   });

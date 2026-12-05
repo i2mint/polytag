@@ -26,6 +26,9 @@
       ],
       "tagged": [
         "./dist/tagged.d.ts"
+      ],
+      "providers": [
+        "./dist/providers.d.ts"
       ]
     }
   },
@@ -58,6 +61,16 @@
       "require": {
         "types": "./dist/backends.d.cts",
         "default": "./dist/backends.cjs"
+      }
+    },
+    "./providers": {
+      "import": {
+        "types": "./dist/providers.d.ts",
+        "default": "./dist/providers.js"
+      },
+      "require": {
+        "types": "./dist/providers.d.cts",
+        "default": "./dist/providers.cjs"
       }
     },
     "./views": {

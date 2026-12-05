@@ -70,6 +70,22 @@ describe('app.open(el): the view over the data of its backend', () => {
     opened.destroy();
   });
 
+  it('bifurcated opens its content half too: the opened app carries the content store; other backends have none', async () => {
+    const storage = fakeStorage();
+    const app = await polytag({ data: { text: CSV }, backend: { name: 'bifurcated', options: { metadata: { name: 'localStorage', options: { storageKey: 'm' } }, content: { name: 'inMemory' } } } });
+    const opened = await app.open(el(), { env: { storage } });
+    expect(opened.content).toBeDefined();
+    await opened.content!.setContent('notes', 'body', 'the notes');
+    expect(await opened.content!.getContent('notes', 'body')).toBe('the notes');
+    expect(storage.map.get('m') ?? '').not.toContain('the notes'); // content is not in the document
+    opened.destroy();
+    const plain = await (await polytag({ data: { text: CSV }, backend: { name: 'localStorage', options: { storageKey: 'p' } } })).open(el(), { env: { storage } });
+    expect(plain.content).toBeUndefined();
+    plain.destroy();
+    const unknown = await polytag({ data: { text: CSV }, backend: { name: 'bifurcated', options: { metadata: { name: 'inMemory' }, content: { name: 'nowhere' } } } });
+    await expect(unknown.open(el(), { env: {} })).rejects.toThrow(/unknown backend 'nowhere'; the backends are: inMemory/);
+  });
+
   it('destroy flushes a pending save, and a change after destroy saves nothing', async () => {
     const storage = fakeStorage();
     const app = await polytag({ data: { text: CSV }, backend: { name: 'localStorage', options: { storageKey: 'z' } } });

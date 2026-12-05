@@ -8,9 +8,9 @@
  *
  * extraction candidate: zodal (the first consumer without tags)
  *
- * Scaffold only: a real, empty catalog over a caller-chosen descriptor type, e.g.
- * `createBackendCatalog<ProviderDescriptor>((d) => d.name)` once zodal's
- * `ProviderDescriptor` exists (i2mint/zodal#16). The catalog itself is i2mint/polytag#2.
+ * Two catalogs: document backends (`defaultBackends()`: where a collection's one JSON document lives)
+ * and content backends (`defaultContentBackends()`: where an item's content lives, by record id and
+ * field). zodal's `ProviderDescriptor`s join either through `polytag/providers` (ADR 0003).
  */
 
 import { createRegistry, type Registry } from '../internal/registry.js';
@@ -23,3 +23,4 @@ export function createBackendCatalog<D>(keyOf: (descriptor: D) => string): Regis
 }
 
 export * from './documents.js';
+export * from './content.js';
