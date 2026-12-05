@@ -12,6 +12,7 @@ import { GAP_MESSAGES } from 'polytag/views';
 import { createBackend, defaultBackends, listBackends, type BackendDescriptor, type BackendEnv, type DocumentStore } from 'polytag/backends';
 import { createFormatRegistry } from 'polytag/formats';
 import { SAMPLES } from './samples.js';
+import { fromFolder, fromZip, type Entry } from './archive.js';
 import { readShared, shareLink, type SharedConfig } from './share.js';
 
 export interface PlaygroundOptions {
@@ -84,6 +85,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   const state: State = { text: first.text, filename: first.filename, format: 'auto', grammar: 'auto', backend: 'inMemory', backendOptions: {}, view: 'auto', exportFormat: 'json', exportGrammar: 'best', sample: first.id };
 
   let run = 0; // the latest refresh wins
+  let hint = ''; // what the last folder or zip upload has to say, shown after the read
   let current: { destroy(): void } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let idle: Promise<void> = Promise.resolve();
@@ -126,18 +128,65 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   function drawData(): void {
     const area = h('textarea', { id: 'data-text', rows: '10', spellcheck: 'false', 'aria-label': 'Your data', oninput: (e: Event) => { state.text = (e.target as HTMLTextAreaElement).value; state.filename = undefined; state.sample = undefined; schedule(); } });
     area.value = state.text;
+    const dataExtensions = new Set(formats.flatMap((f) => f.extensions));
+    const isData = (path: string): boolean => dataExtensions.has(path.slice(path.lastIndexOf('.')).toLowerCase());
+    const pick = h('select', { id: 'data-entry', onchange: async (e: Event) => { await load(entries[Number((e.target as HTMLSelectElement).value)]); } });
+    const pickLabel = h('label', { class: 'field', for: 'data-entry', hidden: true }, h('span', {}, 'File to read'), pick);
+    let entries: Entry[] = [];
+    let reading = 0; // the latest choice wins, however long an earlier one takes
+    const load = async (entry: Entry | undefined): Promise<void> => {
+      if (!entry) return;
+      const me = ++reading;
+      try {
+        const text = await entry.text();
+        if (me !== reading) return;
+        state.text = text;
+        state.filename = entry.path.slice(entry.path.lastIndexOf('/') + 1);
+        state.sample = undefined;
+        area.value = state.text;
+        schedule(0);
+      } catch (err) {
+        status.textContent = `Not read: ${message(err)}`;
+      }
+    };
+    /** List the data files of a folder or zip; read the one there is, or let the person choose. */
+    const offer = (list: Entry[] & { skipped: string[] }, what: string): void => {
+      entries = list;
+      pickLabel.hidden = list.length < 2;
+      fill(pick, ...list.map((e, i) => h('option', { value: String(i) }, `${e.path} (${e.size} bytes)`)));
+      const big = list.skipped.length ? ` ${list.skipped.length} too large to read here: ${list.skipped.slice(0, 3).map(shown).join(', ')}${list.skipped.length > 3 ? ', …' : ''}.` : '';
+      hint = list.length > 1 ? ` ${list.length} data files in ${what}: the first is read, choose another above.${big}` : big;
+      if (list.length === 0) status.textContent = `No file in a format polytag reads was found in ${what}.${big}`;
+      else void load(list[0]);
+    };
+    const guarded = async (fn: () => Promise<void> | void): Promise<void> => {
+      try { await fn(); } catch (err) { status.textContent = `Not read: ${message(err)}`; }
+    };
     const file = h('input', {
       type: 'file',
       id: 'data-file',
+      accept: ['.zip', ...dataExtensions].join(','),
       onchange: async (e: Event) => {
         const f = (e.target as HTMLInputElement).files?.[0];
         if (!f) return;
+        if (/\.zip$/i.test(f.name)) return guarded(async () => offer(await fromZip(f, isData), f.name));
+        entries = [];
+        hint = '';
+        reading++;
+        pickLabel.hidden = true;
         state.text = await f.text();
         state.filename = f.name;
         state.sample = undefined;
         area.value = state.text;
         schedule(0);
       },
+    });
+    const folder = h('input', {
+      type: 'file',
+      id: 'data-folder',
+      webkitdirectory: true,
+      multiple: true,
+      onchange: (e: Event) => { const files = [...((e.target as HTMLInputElement).files ?? [])]; if (files.length) void guarded(() => offer(fromFolder(files, isData), 'the folder')); },
     });
     fill(dataBox, 
       heading('h-data', '1. Your data'),
@@ -148,7 +197,9 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
         area.value = s.text;
         schedule(0);
       }, 'data-sample'),
-      h('label', { class: 'field', for: 'data-file' }, h('span', {}, 'Or upload a file'), file),
+      h('label', { class: 'field', for: 'data-file' }, h('span', {}, 'Or upload a file or a zip'), file),
+      h('label', { class: 'field', for: 'data-folder' }, h('span', {}, 'Or a folder'), folder),
+      pickLabel,
       h('label', { class: 'field', for: 'data-text' }, h('span', {}, 'Paste text')),
       area,
     );
@@ -371,7 +422,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
       if (state.backend === 'inMemory') fill(importBox);
       else drawImportPlan(app.collection, await store.load().catch(() => undefined), store);
       current = state.backend === 'inMemory' ? app.mount(liveBox) : await app.open(liveBox);
-      status.textContent = `Read as ${read.format} / ${read.grammar}.${fell ? ` ${fell}` : ''}`;
+      status.textContent = `Read as ${read.format} / ${read.grammar}.${fell ? ` ${fell}` : ''}${hint}`;
     } catch (e) {
       if (me === run) status.textContent = `Problem: ${message(e)}`;
     } finally {

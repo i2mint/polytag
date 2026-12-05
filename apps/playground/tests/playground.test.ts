@@ -199,3 +199,48 @@ describe('playground', () => {
     app.destroy();
   });
 });
+
+describe('playground: a zip or a folder', () => {
+  it('a zip with one data file is read at once; one with several offers the choice', async () => {
+    const { strToU8, zipSync } = await import('fflate');
+    const send = async (root: HTMLElement, id: string, files: File[]) => {
+      const input = root.querySelector<HTMLInputElement>(id)!;
+      Object.defineProperty(input, 'files', { value: files, configurable: true });
+      input.dispatchEvent(new Event('change'));
+      await new Promise((r) => setTimeout(r, 60));
+    };
+    const { root, app } = await mount();
+    const one = new File([zipSync({ 'pack/data.json': strToU8('[{"id":"zipped-item","tags":["from-zip"]}]'), 'pack/readme.md': strToU8('x') })], 'pack.zip');
+    await send(root, '#data-file', [one]);
+    await app.ready();
+    expect(root.querySelector<HTMLTextAreaElement>('#data-text')!.value).toContain('zipped-item');
+    expect(root.querySelector('.status')!.textContent).toMatch(/Read as json/);
+    const two = new File([zipSync({ 'a.json': strToU8('[{"id":"first","tags":[]}]'), 'b.json': strToU8('[{"id":"second","tags":[]}]') })], 'two.zip');
+    await send(root, '#data-file', [two]);
+    const pick = root.querySelector<HTMLSelectElement>('#data-entry')!;
+    expect(pick.options.length).toBe(2);
+    expect(pick.closest('label')!.hidden).toBe(false);
+    pick.value = '1';
+    pick.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(root.querySelector<HTMLTextAreaElement>('#data-text')!.value).toContain('second');
+    const none = new File([zipSync({ 'readme.md': strToU8('x') })], 'none.zip');
+    await send(root, '#data-file', [none]);
+    expect(root.querySelector('.status')!.textContent).toMatch(/No file in a format polytag reads/);
+    await send(root, '#data-file', [new File(['not a zip'], 'bad.zip')]);
+    expect(root.querySelector('.status')!.textContent).toMatch(/Not read: this is not a zip/);
+    app.destroy();
+  });
+
+  it('a folder is listed by relative path and one file is read', async () => {
+    const { root, app } = await mount();
+    const f = Object.assign(new File(['[{"id":"from-folder","tags":[]}]'], 'm.json'), { webkitRelativePath: 'docs/d1/m.json' });
+    const input = root.querySelector<HTMLInputElement>('#data-folder')!;
+    Object.defineProperty(input, 'files', { value: [f], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 60));
+    await app.ready();
+    expect(root.querySelector<HTMLTextAreaElement>('#data-text')!.value).toContain('from-folder');
+    app.destroy();
+  });
+});
