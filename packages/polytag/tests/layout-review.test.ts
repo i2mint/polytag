@@ -317,8 +317,10 @@ describe('what the playground design review of #63 found (#76, #77, #78)', () =>
       expect($(el, '[data-confirm]').hidden).toBe(false);
       expect($(el, '[data-confirm-text]').textContent).toMatch(/not shown/);
       expect(port.list()).toHaveLength(before);
+      expect($(el, '[data-selection-bar]').inert).toBe(true);
       $(el, 'button[data-confirm-no]').click();
       expect($(el, '[data-confirm]').hidden).toBe(true);
+      expect($(el, '[data-selection-bar]').inert).toBe(false);
       expect(port.list()).toHaveLength(before);
       $(el, 'button[data-command="delete"]').click();
       $(el, 'button[data-confirm-yes]').click();

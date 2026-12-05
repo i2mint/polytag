@@ -43,6 +43,7 @@ describe('playground', () => {
     const { root, app } = await mount('{"oops": ');
     expect(root.querySelector('.status')!.textContent).toMatch(/Fix the problems|Problem/);
     expect(root.querySelector('.menu')).toBeNull();
+    expect(root.querySelector('.live [data-live-note]')!.textContent).toMatch(/Fix the data in step 1/);
     app.destroy();
   });
 

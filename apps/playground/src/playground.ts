@@ -465,6 +465,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
       current = undefined;
       fill(liveBox, );
       if (!read.ok || !read.format || !read.grammar) {
+        fill(liveBox, h('p', { class: 'live-note', 'data-live-note': '' }, 'Nothing to show yet. Fix the data in step 1 (the problems are listed in step 2).'));
         for (const b of [viewBox, exportBox, codeBox, importBox, shareBox, logBox]) fill(b);
         status.textContent = 'Fix the problems above to continue.';
         return;
@@ -494,7 +495,10 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
       drawLog();
       status.textContent = `Read as ${read.format} / ${read.grammar}.${fell ? ` ${fell}` : ''}${hint}`;
     } catch (e) {
-      if (me === run) status.textContent = `Problem: ${message(e)}`;
+      if (me === run) {
+        status.textContent = `Problem: ${message(e)}`;
+        if (!liveBox.children.length) fill(liveBox, h('p', { class: 'live-note', 'data-live-note': '' }, `The view could not be drawn: ${message(e)}`));
+      }
     } finally {
       if (me === run) status.removeAttribute('aria-busy');
     }
