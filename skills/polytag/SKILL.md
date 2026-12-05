@@ -91,6 +91,7 @@ The profile is the rule set over the one model. Pick the most restrictive that f
 | `inMemory` | In memory (lost on reload) | `any` | — |
 | `localStorage` | Browser storage (localStorage) | `browser` | `storageKey`* |
 | `http` | Web address (GET and PUT one JSON document) | `any` | `url`* (secret), `headers` (secret), `maxBytes`, `timeoutMs` |
+| `fs` | A file (Node; one JSON document; changes made between saves are detected, concurrent writers are not) | `node` | `path`* |
 <!-- END generated:backends -->
 
 `polytag({ backend: { name, options } })` takes one of these (`bifurcated` takes `metadata` and `content`; only the metadata backend holds the document today), and `app.open(el)` loads from it and saves after each change to the data: a document that is not a collection is reported and the view opens read-only (it never overwrites what it cannot read), and a change made elsewhere is a conflict, not a silent overwrite. Records in a store you already have (a database, an API) are not a document: read them into a seed (`toCollectionSeed`) and use `collectionPortOf(seed)`, or implement the small `CollectionPort` of `polytag/views` over them.

@@ -20,6 +20,8 @@ describe('the default backends: a document store each', () => {
     expect(none).toEqual(['inMemory']);
     const browser = listBackends(catalog, { storage: fakeStorage(), fetch: async () => reply(200) as never }).map((d) => d.name);
     expect(browser).toEqual(['inMemory', 'localStorage', 'http']);
+    expect(listBackends(catalog, { fs: {} as never }, { runtime: 'node' }).map((d) => d.name)).toEqual(['inMemory', 'fs']);
+    expect(listBackends(catalog, { fs: {} as never }, { runtime: 'browser' }).map((d) => d.name)).toEqual(['inMemory']);
     const http = listBackends(catalog, { fetch: async () => reply(200) as never }).find((d) => d.name === 'http')!;
     expect(http.fields.find((f) => f.name === 'headers')).toMatchObject({ secret: true });
     expect(http.fields.find((f) => f.name === 'url')).toMatchObject({ required: true });
