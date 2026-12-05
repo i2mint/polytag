@@ -134,7 +134,7 @@ export interface SelectionState {
   readonly mode: 'ids' | 'query';
   readonly ids: readonly string[];
   readonly count: number;
-  /** The header checkbox, over the rows now shown. */
+  /** The header checkbox, over every item in scope that matches the filter (a layout may draw only a page of them). */
   readonly header: TriState;
   /** Selected items the text filter hides (`keep-visible` keeps them selected). */
   readonly hiddenSelectedCount: number;
