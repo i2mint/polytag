@@ -353,17 +353,18 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   }
 
   // ---- the backend's event log ---------------------------------------------------------------
+  // The section is built once and its list updated in place, so focus on Clear survives an autosave and a screen reader sees one log.
+  const logList = h('ol', { class: 'log', role: 'log', 'aria-label': 'Backend events' });
+  const logNone = h('p', { class: 'none' }, 'Nothing yet.');
+  const logClear = h('button', { type: 'button', onclick: () => eventLog.clear() }, 'Clear');
+  let logOn = false;
   function drawLog(): void {
     const events = eventLog.events;
-    if (state.backend === 'inMemory' && events.length === 0) return fill(logBox);
-    const clear = h('button', { type: 'button', onclick: () => eventLog.clear() }, 'Clear');
-    fill(logBox,
-      heading('h-log', 'What the backend did'),
-      events.length === 0
-        ? h('p', {}, 'Nothing yet.')
-        : h('ol', { class: 'log', role: 'log', 'aria-label': 'Backend events' }, ...events.slice(-20).reverse().map((e) => h('li', {}, `${new Date(e.at).toLocaleTimeString()} ${e.op} ${e.target}: ${e.result}`))),
-      events.length ? h('p', {}, clear) : null,
-    );
+    if (state.backend === 'inMemory') { logOn = false; return fill(logBox); } // the in-memory backend has nothing to report
+    if (!logOn) { fill(logBox, heading('h-log', 'What the backend did'), logNone, logList, h('p', {}, logClear)); logOn = true; }
+    logNone.hidden = events.length > 0;
+    logClear.disabled = events.length === 0;
+    fill(logList, ...events.slice(-20).map((e) => h('li', {}, `${new Date(e.at).toLocaleTimeString()} ${e.op} ${e.target}: ${e.result}`)));
   }
   eventLog.onChange(() => drawLog());
 
@@ -401,8 +402,10 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   }
 
   // ---- the loop -----------------------------------------------------------------------------
+  let lastBackend = state.backend;
   async function refresh(): Promise<void> {
     const me = ++run;
+    if (state.backend !== lastBackend) { lastBackend = state.backend; eventLog.clear(); } // each backend's log is its own
     let fell: string | undefined;
     status.textContent = 'Reading…';
     status.setAttribute('aria-busy', 'true');

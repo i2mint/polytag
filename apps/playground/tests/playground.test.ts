@@ -261,7 +261,12 @@ describe('playground: the backend event log', () => {
     const log = root.querySelector('[aria-label="Backend events"]')!;
     expect(log.textContent).toMatch(/read .*: /);
     root.querySelector<HTMLButtonElement>('.event-log button')!.click();
-    expect(root.querySelector('.event-log')!.textContent).toMatch(/Nothing yet/);
+    expect(root.querySelector<HTMLElement>('.event-log .none')!.hidden).toBe(false);
+    expect(root.querySelector('[aria-label="Backend events"]')).toBe(log); // updated in place, not rebuilt
+    sel.value = 'inMemory';
+    sel.dispatchEvent(new Event('change'));
+    await settle();
+    expect(root.querySelector('#h-log')).toBeNull(); // nothing to report for the in-memory backend
     app.destroy();
   });
 });

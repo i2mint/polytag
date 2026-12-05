@@ -16,11 +16,12 @@ describe('the backend event log', () => {
     expect(log.events.map((e) => `${e.op} ${e.target}: ${e.result}`)).toEqual([
       'read doc: nothing stored',
       'write doc: ok',
-      'GET https://example.org/d.json: 404',
-      'PUT https://example.org/d.json: offline',
+      'GET example.org: 404',
+      'PUT example.org: failed',
     ]);
     const all = JSON.stringify(log.events);
-    for (const secret of ['SECRET CONTENT', 'token', 'abc', 'xyz', 'pw']) expect(all).not.toContain(secret);
+    expect(all).not.toContain('d.json'); // a path can be a capability
+    for (const secret of ['SECRET CONTENT', 'token', 'abc', 'xyz', 'pw', 'secret-id', 'offline']) expect(all).not.toContain(secret);
   });
 
   it('keeps the latest 100, can be cleared, and tells listeners', () => {
@@ -33,6 +34,17 @@ describe('the backend event log', () => {
     log.clear();
     expect(log.events.length).toBe(0);
     expect(n).toBe(131);
-    expect(whereOf('not a url')).toBe('(not a URL)');
+    expect(whereOf('not a url')).toBe('(not an address)');
+    expect(whereOf('data:text/plain,SECRET')).toBe('(not an http address)');
+  });
+
+  it('logs a storage failure as failed (never its text), rethrows it, and logs removeItem; a missing removeItem stays missing', () => {
+    const log = createEventLog();
+    const boom = { getItem: () => { throw new Error('SECRET quota text'); }, setItem: () => undefined, removeItem: () => undefined };
+    const env = logged({ storage: boom }, log);
+    expect(() => env.storage!.getItem('k')).toThrow('SECRET quota text');
+    env.storage!.removeItem!('k');
+    expect(log.events.map((e) => `${e.op} ${e.target}: ${e.result}`)).toEqual(['read k: failed', 'remove k: ok']);
+    expect(logged({ storage: { getItem: () => null, setItem: () => undefined } }, log).storage!.removeItem).toBeUndefined();
   });
 });
