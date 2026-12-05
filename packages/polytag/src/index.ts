@@ -113,7 +113,9 @@ export { type CapabilitiesOptions, capabilitiesOf } from './capabilities.js';
 export { type SeedPort, type SeedPortOptions, collectionPortOf } from './seed-port.js';
 export {
   type BackendConfig,
+  type ExternalPort,
   type MountedApp,
+  type MountedPortApp,
   type OpenCodec,
   type OpenOptions,
   type OpenedApp,
