@@ -85,6 +85,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
   const state: State = { text: first.text, filename: first.filename, format: 'auto', grammar: 'auto', backend: 'inMemory', backendOptions: {}, view: 'auto', exportFormat: 'json', exportGrammar: 'best', sample: first.id };
 
   let run = 0; // the latest refresh wins
+  let hint = ''; // what the last folder or zip upload has to say, shown after the read
   let current: { destroy(): void } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let idle: Promise<void> = Promise.resolve();
@@ -132,10 +133,14 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     const pick = h('select', { id: 'data-entry', onchange: async (e: Event) => { await load(entries[Number((e.target as HTMLSelectElement).value)]); } });
     const pickLabel = h('label', { class: 'field', for: 'data-entry', hidden: true }, h('span', {}, 'File to read'), pick);
     let entries: Entry[] = [];
+    let reading = 0; // the latest choice wins, however long an earlier one takes
     const load = async (entry: Entry | undefined): Promise<void> => {
       if (!entry) return;
+      const me = ++reading;
       try {
-        state.text = await entry.text();
+        const text = await entry.text();
+        if (me !== reading) return;
+        state.text = text;
         state.filename = entry.path.slice(entry.path.lastIndexOf('/') + 1);
         state.sample = undefined;
         area.value = state.text;
@@ -145,13 +150,14 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
       }
     };
     /** List the data files of a folder or zip; read the one there is, or let the person choose. */
-    const offer = (list: Entry[], what: string): void => {
+    const offer = (list: Entry[] & { skipped: string[] }, what: string): void => {
       entries = list;
       pickLabel.hidden = list.length < 2;
       fill(pick, ...list.map((e, i) => h('option', { value: String(i) }, `${e.path} (${e.size} bytes)`)));
-      if (list.length === 0) status.textContent = `No file in a format polytag reads was found in ${what}.`;
-      else if (list.length === 1) void load(list[0]);
-      else { status.textContent = `${list.length} data files in ${what}: choose one to read.`; void load(list[0]); }
+      const big = list.skipped.length ? ` ${list.skipped.length} too large to read here: ${list.skipped.slice(0, 3).map(shown).join(', ')}${list.skipped.length > 3 ? ', …' : ''}.` : '';
+      hint = list.length > 1 ? ` ${list.length} data files in ${what}: the first is read, choose another above.${big}` : big;
+      if (list.length === 0) status.textContent = `No file in a format polytag reads was found in ${what}.${big}`;
+      else void load(list[0]);
     };
     const guarded = async (fn: () => Promise<void> | void): Promise<void> => {
       try { await fn(); } catch (err) { status.textContent = `Not read: ${message(err)}`; }
@@ -159,11 +165,15 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
     const file = h('input', {
       type: 'file',
       id: 'data-file',
-      accept: '.zip,application/zip,text/*,application/json',
+      accept: ['.zip', ...dataExtensions].join(','),
       onchange: async (e: Event) => {
         const f = (e.target as HTMLInputElement).files?.[0];
         if (!f) return;
         if (/\.zip$/i.test(f.name)) return guarded(async () => offer(await fromZip(f, isData), f.name));
+        entries = [];
+        hint = '';
+        reading++;
+        pickLabel.hidden = true;
         state.text = await f.text();
         state.filename = f.name;
         state.sample = undefined;
@@ -412,7 +422,7 @@ export function mountPlayground(root: HTMLElement, options: PlaygroundOptions = 
       if (state.backend === 'inMemory') fill(importBox);
       else drawImportPlan(app.collection, await store.load().catch(() => undefined), store);
       current = state.backend === 'inMemory' ? app.mount(liveBox) : await app.open(liveBox);
-      status.textContent = `Read as ${read.format} / ${read.grammar}.${fell ? ` ${fell}` : ''}`;
+      status.textContent = `Read as ${read.format} / ${read.grammar}.${fell ? ` ${fell}` : ''}${hint}`;
     } catch (e) {
       if (me === run) status.textContent = `Problem: ${message(e)}`;
     } finally {

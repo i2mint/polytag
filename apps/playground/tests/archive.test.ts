@@ -51,3 +51,24 @@ describe('a folder', () => {
     expect(await entries[0]!.text()).toBe('id');
   });
 });
+
+describe('a zip whose sizes lie', () => {
+  const patch = (zip: Uint8Array, find: number, set: (dv: DataView, at: number) => void) => {
+    const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    for (let i = 0; i < zip.length - 4; i++) if (dv.getUint32(i, true) === find) set(dv, i);
+    return new File([zip], 'lie.zip');
+  };
+  it('refuses a declared size the compressed size cannot square with', async () => {
+    const real = zipSync({ 'a.json': new Uint8Array(100_000).fill(97) });
+    // central directory (0x02014b50): originalSize at +24; claim 10 bytes while the stream holds 100 000
+    const claimsTiny = patch(real, 0x02014b50, (dv, at) => dv.setUint32(at + 24, 10, true));
+    await expect(fromZip(claimsTiny, isData)).rejects.toThrow(/sizes for a.json do not agree/); // 10 bytes cannot need 120 compressed
+    const huge = patch(zipSync({ 'a.json': strToU8('{}') }), 0x02014b50, (dv, at) => dv.setUint32(at + 24, 7_000_000, true));
+    await expect(fromZip(huge, isData)).rejects.toThrow(/sizes for a.json do not agree/);
+  });
+  it('lists too-large files as skipped, not as absent', async () => {
+    const z = zipOf({ 'big.json': new Uint8Array(LIMITS.maxFileBytes + 1).fill(97), 'ok.json': '{}' });
+    const entries = await fromZip(z, isData);
+    expect(entries.skipped).toEqual(['big.json']);
+  });
+});
