@@ -338,9 +338,9 @@ const UNFILED = '(unfiled)';
 const WRITES = new Set(['tag', 'untag', 'toggle-tag', 'tag-new', 'create-item', 'triage-assign', 'move-to-column', 'remove-from-scope', 'delete', 'revert']);
 const ALL = '(all)';
 
-/** An inverse the model composed from two the port made. */
+/** An inverse the model composed from several the port made. What a partial undo did not take back stays in `parts`, so undoing again retries only that (as the port's own `Inverses` does). */
 class Composite {
-  constructor(readonly parts: readonly unknown[]) {}
+  constructor(public parts: readonly unknown[]) {}
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -711,15 +711,19 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   function* revert(inverse: unknown): WriteSteps<WriteResult> {
     if (inverse instanceof Composite) {
       const redo: unknown[] = [];
-      let ok = true;
+      const left: unknown[] = [];
       const failed: PortFailure[] = [];
+      const reverted: string[] = [];
       for (const part of [...inverse.parts].reverse()) {
         const r = yield safe('Undo', () => port.revert(part));
-        ok = ok && r.ok;
         failed.push(...r.failed);
+        if (r.ok) reverted.push(...r.succeeded);
+        else left.unshift(part);
         if (r.inverse !== undefined) redo.push(r.inverse);
       }
-      return { ok, succeeded: ok ? ['undo'] : [], failed, inverse: issue(new Composite(redo)) };
+      inverse.parts = left; // undoing again takes back only what this did not
+      const ok = left.length === 0;
+      return { ok, succeeded: ok ? ['undo'] : reverted, failed, inverse: issue(new Composite(redo)) };
     }
     return yield safe('Undo', () => port.revert(inverse));
   }

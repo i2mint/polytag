@@ -30,6 +30,36 @@ describe('undo of a combined command', () => {
   });
 });
 
+describe('a partial undo of a combined command (i2mint/polytag#83)', () => {
+  it('trims the parts that did revert: undoing again retries only what failed', () => {
+    const port = fresh();
+    const calls: unknown[] = [];
+    let refuse = true;
+    const flaky = wrap(port, {
+      revert: (inverse) => {
+        calls.push(inverse);
+        // the tagging is undone first (it was made last): fail it once
+        if (refuse && calls.length === 1) return { ok: false, succeeded: [], failed: [{ id: 'c', code: 'error', message: 'busy' }] };
+        return port.revert(inverse);
+      },
+    });
+    const m = createViewModel(flaky, lens);
+    m.dispatch('select', { ids: ['c'] });
+    const made = m.dispatch('tag-new', { name: 'Weeknight' });
+
+    const first = m.dispatch('revert', { inverse: made.inverse });
+    expect(first.ok).toBe(false);
+    expect(calls).toHaveLength(2); // both parts were tried
+
+    refuse = false;
+    calls.length = 0;
+    const again = m.dispatch('revert', { inverse: made.inverse });
+    expect(again.ok).toBe(true);
+    expect(calls).toHaveLength(1); // only the tagging that failed: the group is not undone twice
+    expect(m.items().find((r) => r.id === 'c')!.chips.some((c) => c.label === 'Weeknight')).toBe(false);
+  });
+});
+
 describe('selection never outlives the scope', () => {
   it('an item tagged out of the unfiled scope is not tagged again by the next command', () => {
     const port = fresh([{ id: 'e', title: 'Eclair', groups: [] }]);
