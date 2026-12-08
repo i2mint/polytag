@@ -60,6 +60,7 @@ What each grammar keeps, per format where the formats differ (`convention`: kept
 | `delimited` | A CSV row per item, its groups in one cell separated by a delimiter (optionally as paths). Flat unless paths are used. | `csv`, `tsv` | yes | no | no | no | no |
 | `one-hot` | A CSV row per item and a boolean column per group. Flat; no order, labels or group metadata. | `csv`, `tsv` | yes | no | no | no | no |
 | `node-link` | Nodes and edges as a graph: JSON Graph Format v2 (also reads d3 / NetworkX node-link and Cytoscape). Lossless. | `json`, `jsonc`, `yaml`, `toml` | yes | yes | yes | yes | yes |
+| `sidecars` | A map of file path → record, one small file per item. Flat like a tags array: group → group edges, group metadata and group order are not written. | `json`, `jsonc`, `yaml` | yes | no | no | no | no |
 <!-- END generated:grammars -->
 
 **Before writing, show the loss.** `exportChoices(space, { format })` lists every grammar for that format with its loss report, best first; `writeText` returns the same report as `out.loss`. Never export silently to a lossy grammar: the grammars whose description above says *Lossless* keep everything, and are the export defaults.

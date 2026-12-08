@@ -37,6 +37,7 @@ const VARIANTS: Record<string, Record<string, unknown>[]> = {
   delimited: [{}, { delimiter: '|' }, { pathSeparator: '/' }],
   'one-hot': [{}, { columnPrefix: 'tag:', trueValue: 'x', falseValue: '' }],
   'node-link': [{}, { edgeIds: 'always' }],
+  sidecars: [{}, { path: 'docs/{id}/meta.json', writeId: true }],
 };
 
 const SPACES: Record<string, SpaceSnapshot> = { RD, P, K };
@@ -49,7 +50,7 @@ const cases = Object.entries(matrix).flatMap(([grammar, fmts]) =>
 
 describe('round-trip gate: parse(serialise(S)) equals what the loss report predicts', () => {
   it('covers every grammar of the v1 set in at least one format', () => {
-    expect(Object.keys(matrix).sort()).toEqual(['delimited', 'edge-rows', 'members-map', 'nested', 'node-link', 'one-hot', 'tag-paths', 'tags-array']);
+    expect(Object.keys(matrix).sort()).toEqual(['delimited', 'edge-rows', 'members-map', 'nested', 'node-link', 'one-hot', 'sidecars', 'tag-paths', 'tags-array']);
     for (const fmts of Object.values(matrix)) expect(fmts.length).toBeGreaterThan(0);
   });
 
@@ -71,7 +72,7 @@ describe('round-trip gate: RD is value-exact wherever the report says lossless',
     for (const g of ['tag-paths', 'members-map', 'edge-rows', 'node-link']) for (const f of matrix[g]!) expect(got).toContain(`${g}×${f}`);
     expect(got).toContain('nested×yaml');
     // Copies of a multi-parent item in JSON are a degrade; flat grammars drop RD's group edges.
-    for (const g of ['tags-array', 'delimited', 'one-hot']) for (const f of matrix[g]!) expect(got).not.toContain(`${g}×${f}`);
+    for (const g of ['tags-array', 'delimited', 'one-hot', 'sidecars']) for (const f of matrix[g]!) expect(got).not.toContain(`${g}×${f}`);
     expect(got).not.toContain('nested×json');
   });
 
