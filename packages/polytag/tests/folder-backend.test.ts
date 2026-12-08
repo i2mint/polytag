@@ -41,6 +41,17 @@ describe('folder backend', () => {
     expect(await (await open()).load()).toEqual({ [A]: { tags: ['x'] } });
   });
 
+  it('takes the files of further templates into the same document', async () => {
+    await put(A, '{}');
+    await put('groups/g.json', '{"docs":[]}');
+    await put('groups/deep/h.json', '{}');
+    const store = await open({ also: ['groups/{id}.json'] });
+    expect(Object.keys((await store.load()) as object)).toEqual([A, 'groups/g.json']);
+    await store.save({ [A]: {}, 'groups/g.json': { docs: ['a'] } });
+    expect(JSON.parse(await get('groups/g.json'))).toEqual({ docs: ['a'] });
+    await expect(store.save({ 'elsewhere/x.json': {} })).rejects.toThrow(/do not match/);
+  });
+
   it('has nothing to load in an empty folder, and says so when the folder is not there', async () => {
     expect(await (await open()).load()).toBeUndefined();
     await expect((await open({ root: join(root, 'nowhere') })).load()).rejects.toThrow(/no folder at/);
