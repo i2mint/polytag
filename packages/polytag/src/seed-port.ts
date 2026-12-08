@@ -294,6 +294,67 @@ export function collectionPortOf(seed: CollectionSeed, options: SeedPortOptions 
       touched();
       return result(before, [...gone], []);
     },
+    renameGroup(group, name, { by }) {
+      const before = snapshot();
+      const refuse = (message: string, code = 'violation'): WriteResult => result(before, [], [fail(group, message, undefined, code)]);
+      if (!isGroup(group)) return refuse(`there is no tag ${JSON.stringify(group)}`, 'unknown-group');
+      const clean = name.trim();
+      const id = by === 'label' ? group : clean.toLowerCase().replace(/\s+/g, '-');
+      if (!clean) return refuse('a tag needs a name', 'invalid');
+      if (id !== group && (ix().records.has(id) || ix().nodes.has(id) || isGroup(id))) {
+        return refuse(`${JSON.stringify(id)} is already ${isGroup(id) ? 'a tag: merge into it instead' : 'taken'}`);
+      }
+      const s = sp();
+      if (!s.nodes.some((n) => n.id === group)) s.nodes.push({ id: group });
+      s.nodes = s.nodes.map((n) => (n.id === group ? { ...n, id, label: clean } : n));
+      const to = (x: string): string => (x === group ? id : x);
+      s.edges = s.edges.map((e) => (e.parent === group || e.child === group ? { ...e, id: defaultEdgeId(to(e.parent), to(e.child), e.kind, 0), parent: to(e.parent), child: to(e.child) } : e));
+      touched();
+      return result(before, [group], [], id);
+    },
+    mergeGroups(from, into) {
+      const before = snapshot();
+      const refuse = (message: string, code = 'violation'): WriteResult => result(before, [], [fail(from, message, undefined, code)]);
+      if (!isGroup(from) || !isGroup(into) || from === into) return refuse('merging needs two different tags', 'unknown-group');
+      const i = ix();
+      if (i.familyRoots.has(from) || i.familyRoots.has(into)) return refuse('a family of tags is not merged');
+      const under = (child: string, ancestor: string, seen = new Set<string>()): boolean =>
+        (i.parents.get(child) ?? []).some((p) => p === ancestor || (!seen.has(p) && seen.add(p) !== undefined && under(p, ancestor, seen)));
+      if (under(into, from) || under(from, into)) return refuse(`${labelOfNode(from)} and ${labelOfNode(into)} are nested one in the other`);
+      const s = sp();
+      const key = (e: SnapshotEdge): string => JSON.stringify([e.parent, e.child, e.kind]);
+      const kept = s.edges.filter((e) => e.parent !== from && e.child !== from);
+      const have = new Set(kept.map(key));
+      for (const e of s.edges.filter((e) => e.parent === from || e.child === from)) {
+        // a moved membership has no rank in its new group
+        const { order: _order, ...rest } = e;
+        const parent = e.parent === from ? into : e.parent;
+        const child = e.child === from ? into : e.child;
+        const moved = { ...rest, parent, child, id: defaultEdgeId(parent, child, e.kind, 0) };
+        if (!have.has(key(moved))) {
+          have.add(key(moved));
+          kept.push(moved);
+        }
+      }
+      // a family limit that the merged tags would break refuses the whole merge
+      const old = s.edges;
+      const nodes = s.nodes;
+      s.edges = kept;
+      s.nodes = nodes.filter((n) => n.id !== from);
+      touched();
+      for (const fam of ix().families.get(into) ?? []) {
+        for (const [child, parents] of ix().parents) {
+          const held = parents.filter((g) => (ix().families.get(g) ?? []).some((f) => f.name === fam.name));
+          if (held.includes(into) && held.length > fam.max) {
+            s.edges = old;
+            s.nodes = nodes;
+            touched();
+            return refuse(`${labelOfRecord(child)} would have more than ${fam.max} ${labelOfNode(fam.name)} tag${fam.max === 1 ? '' : 's'}`);
+          }
+        }
+      }
+      return result(before, [from], []);
+    },
     revert(inverse) {
       if (typeof inverse !== 'object' || inverse === null || !tokens.has(inverse)) {
         return { ok: false, succeeded: [], failed: [fail('', 'that is not an undo this collection issued', undefined, 'not-an-inverse')] };

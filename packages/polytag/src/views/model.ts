@@ -115,6 +115,10 @@ export interface AsyncCollectionPort<R extends object = Record<string, unknown>>
    * took off from an item the tag was refused for.
    */
   retag?(ids: readonly string[], change: { readonly remove: readonly string[]; readonly add: string }): MaybePromise<WriteResult>;
+  /** See {@link CollectionPort.renameGroup}. */
+  renameGroup?(group: string, name: string, options: { readonly by: 'id' | 'label' }): MaybePromise<WriteResult>;
+  /** See {@link CollectionPort.mergeGroups}. */
+  mergeGroups?(from: string, into: string): MaybePromise<WriteResult>;
   /**
    * The group spaces an item can be narrowed by, one facet each, read-only (ADR 0005): the space the
    * port writes and the others the data carries (a source, a kind). Optional: without it the view
@@ -169,6 +173,13 @@ export interface CollectionPort<R extends object = Record<string, unknown>> exte
   deleteItems(ids: readonly string[]): WriteResult;
   revert(inverse: unknown): WriteResult;
   retag?(ids: readonly string[], change: { readonly remove: readonly string[]; readonly add: string }): WriteResult;
+  /**
+   * Rename a group. `by: 'id'` (default) changes what the group is called everywhere it is written (a
+   * tag in each item's file); `by: 'label'` changes only the shown name. `created` is the group's id after.
+   */
+  renameGroup?(group: string, name: string, options: { readonly by: 'id' | 'label' }): WriteResult;
+  /** Put everything in `from` into `into`, and remove `from`. */
+  mergeGroups?(from: string, into: string): WriteResult;
 }
 
 /** A scope: everything, what is in no group, or one group. */
@@ -341,7 +352,7 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n =
 /** The ids of the two scopes that are not groups, in a saved view's `scope.group` and in `scopes()`; a command may also pass a `Scope` value, which cannot clash with a group. */
 const UNFILED = '(unfiled)';
 /** The commands that write through the port. */
-const WRITES = new Set(['tag', 'untag', 'toggle-tag', 'tag-new', 'create-item', 'triage-assign', 'move-to-column', 'remove-from-scope', 'delete', 'revert']);
+const WRITES = new Set(['tag', 'untag', 'toggle-tag', 'tag-new', 'create-item', 'triage-assign', 'move-to-column', 'remove-from-scope', 'delete', 'rename-group', 'merge-groups', 'revert']);
 const ALL = '(all)';
 
 /** An inverse the model composed from several the port made. What a partial undo did not take back stays in `parts`, so undoing again retries only that (as the port's own `Inverses` does). */
@@ -641,6 +652,8 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         : { id: 'move-to-column', label: 'Move to a column', enabled: false, reason: 'only on a board' },
       { id: 'create-item', label: scope.kind === 'group' ? `New item in ${groupLabel(scope.group)}` : 'New item', enabled: true },
       remove,
+      { id: 'rename-group', label: 'Rename a group', ...(port.renameGroup ? { enabled: true } : { enabled: false, reason: 'this collection cannot rename groups' }) },
+      { id: 'merge-groups', label: 'Merge two groups', destructive: true, ...(port.mergeGroups ? { enabled: true } : { enabled: false, reason: 'this collection cannot merge groups' }) },
       { id: 'delete', label: n > 0 ? `Delete ${plural(n, 'item')}${hidden ? ` (${hidden} hidden)` : ''}` : 'Delete items', destructive: true, ...(hidden > 0 ? { confirmLabel: `Delete ${plural(n, 'item')}`, confirm: `Delete ${plural(n, 'item')}? ${hidden} ${hidden === 1 ? 'is' : 'are'} not shown.` } : {}), ...needs('delete them') },
       { id: 'revert', label: 'Undo', enabled: lastInverse !== undefined, ...(lastInverse === undefined ? { reason: 'nothing to undo' } : {}), shortcut: 'Mod+Z' },
     ];
@@ -866,6 +879,11 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     }
   };
 
+  /** The view stays in a group that changed its id. */
+  const follow = (was: string, now: string | undefined): void => {
+    if (now !== undefined && scope.kind === 'group' && scope.group === was) scope = { kind: 'group', group: now };
+  };
+
   /** The commands that write through the port, one at a time (ADR 0004 §3). */
   function* write(id: string, args: Record<string, unknown>, ctx: WriteContext): WriteSteps<CommandResult> {
     const why = options.locked?.(); // a write that waited its turn may find the model locked meanwhile
@@ -978,6 +996,27 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         const r = yield safe('Remove', () => port.untag(ids, g));
         deselect();
         return finish(r, 'Remove');
+      }
+      case 'rename-group': {
+        const group = own(args, 'group');
+        const raw = own(args, 'name');
+        const name = typeof raw === 'string' ? raw.trim() : '';
+        const by = own(args, 'by') ?? 'id';
+        if (typeof group !== 'string' || !knownGroup(group)) return refuse('say which group to rename');
+        if (!name) return refuse('a group needs a name');
+        if (by !== 'id' && by !== 'label') return refuse("rename by 'id' or by 'label'");
+        const r = yield safe('Rename', () => port.renameGroup!(group, name, { by }));
+        follow(group, r.ok ? r.created : undefined);
+        return finish(r, 'Rename');
+      }
+      case 'merge-groups': {
+        const from = own(args, 'from');
+        const into = own(args, 'into');
+        if (typeof from !== 'string' || typeof into !== 'string' || !knownGroup(from) || !knownGroup(into)) return refuse('say which group to merge (from) into which (into)');
+        if (from === into) return refuse('a group cannot be merged into itself');
+        const r = yield safe('Merge', () => port.mergeGroups!(from, into));
+        follow(from, r.ok ? into : undefined);
+        return finish(r, 'Merge');
       }
       case 'delete': {
         const r = yield safe('Delete', () => port.deleteItems(ids));
