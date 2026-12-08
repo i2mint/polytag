@@ -141,8 +141,8 @@ export interface OpenedApp extends MountedApp {
   /**
    * True once a save was refused because the stored document changed elsewhere (`onError` got the
    * `BackendConflictError`). Nothing is saved from then on, whatever the view shows: `destroy()` and
-   * `open` again to read what is there now. The view still takes edits, here and when `readOnly`:
-   * a host that cares disables or replaces it.
+   * `open` again to read what is there now. Here, as when `readOnly`, the view's commands that write
+   * are off, with the reason.
    */
   readonly conflicted: boolean;
   /** Resolves when the saves asked for so far are done (a failed save is in `onError`, not thrown). */
@@ -406,10 +406,10 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       },
     };
   };
-  const mountSeed = (seed: CollectionSeed, el: Element, wantedSpace?: string): MountedApp => {
+  const mountSeed = (seed: CollectionSeed, el: Element, wantedSpace?: string, locked?: () => string | undefined): MountedApp => {
     const { space, entry } = spaceOf(wantedSpace);
     const port = collectionPortOf(seed, { space, ...(entry.declared ? { profile: entry.profile } : {}) });
-    const model = createViewModel(port, view);
+    const model = createViewModel(port, view, locked ? { locked } : {});
     return { model, port, toSeed: () => port.toSeed(), ...draw(el, model, entry.profile) };
   };
   const mountPort = (port: ExternalPort, el: Element, wantedSpace?: string): MountedPortApp => {
@@ -532,18 +532,20 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         }
       }
       let mounted: MountedApp;
+      let conflicted = false;
+      /** An edit that would never be saved is not taken. */
+      const locked = (): string | undefined => (conflicted ? 'it changed elsewhere: open it again to edit' : readOnly ? 'opened read-only: edits would not be saved' : undefined);
       try {
-        mounted = mountSeed(seed, el, openOptions.space);
+        mounted = mountSeed(seed, el, openOptions.space, locked);
       } catch (error) {
         if (seed === collection) throw error;
         report(error);
         seed = collection;
         readOnly = !mayReplace;
-        mounted = mountSeed(seed, el, openOptions.space);
+        mounted = mountSeed(seed, el, openOptions.space, locked);
       }
       let alive = true;
       let queued = false;
-      let conflicted = false;
       let chain: Promise<void> = Promise.resolve();
       let lastSaved = readOnly ? undefined : JSON.stringify(mounted.toSeed());
       const write = (): void => {
@@ -557,6 +559,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
           conflicted ||= error instanceof BackendConflictError; // our copy is stale: no later save can succeed
           lastSaved = undefined; // the next change tries again with the whole state
           report(error);
+          if (conflicted && alive) mounted.model.refresh(); // redraw with the commands off
         });
       };
       const save = (): void => {

@@ -116,6 +116,10 @@ describe('app.open after a conflict, and over a layout it cannot write back', ()
     await tag('a', 'mine');
     expect(opened.conflicted).toBe(true);
     await tag('b', 'later');
+    expect(opened.toSeed().spaces.groups!.nodes.map((n) => n.id)).not.toContain('later'); // not taken
+    expect(opened.model.commands().find((c) => c.id === 'tag-new')).toMatchObject({ enabled: false, reason: expect.stringContaining('open it again') });
+    expect(opened.model.commands().find((c) => c.id === 'set-filter')!.enabled).toBe(true);
+    expect(opened.model.dispatch('revert', { inverse: {} }).ok).toBe(false);
     opened.destroy();
     await opened.flush();
     expect(errors.map((e) => e.name)).toEqual(['BackendConflictError']);
@@ -128,6 +132,8 @@ describe('app.open after a conflict, and over a layout it cannot write back', ()
     expect(opened.readOnly).toBe(true);
     expect(opened.toSeed().records.length).toBeGreaterThan(0);
     expect(errors[0]!.message).toMatch(/opened read-only/);
+    opened.model.dispatch('select', { ids: ['a'] });
+    expect(opened.model.dispatch('tag-new', { name: 'x' }).messages[0]!.text).toMatch(/read-only/);
     opened.destroy();
   });
 });
