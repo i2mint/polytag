@@ -27,7 +27,7 @@
 
 import { z } from 'zod';
 import { isPlainObject } from '../formats/index.js';
-import { safePath } from '../internal/paths.js';
+import { safePath, foldPath } from '../internal/paths.js';
 import { type Diagnostic, type Detection, defineGrammar, noDetection, type ParseResult, type SerialiseContext } from '../grammar.js';
 import { type GrammarCapabilities, type Reduction, loss, reduce } from '../loss.js';
 import type { MembershipTest } from '../model/features.js';
@@ -113,7 +113,7 @@ function unwritable(ids: readonly string[], template: string, taken: (path: stri
   const folders = new Set<string>();
   for (const id of ids) {
     const path = pathOf(id, template);
-    const key = path.toLowerCase(); // a case-insensitive disk holds one of `A` and `a`
+    const key = foldPath(path); // a case-insensitive disk holds one of `A` and `a`
     const parents = key.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/'));
     if (!safePath(id) || !safePath(path) || taken(path) || files.has(key) || folders.has(key) || parents.some((f) => files.has(f))) {
       bad.add(id);

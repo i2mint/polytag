@@ -31,7 +31,7 @@
  */
 
 import { PROFILES, createGroupSpace, inferProfile, resolveProfile, type Edge, type Node } from '@zodal/groups-core';
-import { BackendConflictError, createBackend, defaultBackends, defaultContentBackends, type BackendDescriptor, type BackendEnv, type ContentBackendDescriptor, type ContentStore } from './backends/index.js';
+import { BackendConflictError, BackendRefusedError, createBackend, defaultBackends, defaultContentBackends, type BackendDescriptor, type BackendEnv, type ContentBackendDescriptor, type ContentStore } from './backends/index.js';
 import type { Registry } from './internal/registry.js';
 import { capabilitiesOf } from './capabilities.js';
 import { collectionPortOf, type SeedPort } from './seed-port.js';
@@ -535,8 +535,9 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       }
       let mounted: MountedApp;
       let conflicted = false;
+      let refusal: string | undefined;
       /** An edit that would never be saved is not taken. */
-      const locked = (): string | undefined => (conflicted ? 'it changed elsewhere, so your last changes were not saved: open it again' : readOnly ? 'opened read-only: edits would not be saved' : undefined);
+      const locked = (): string | undefined => (refusal !== undefined ? `your last changes were not saved (${refusal}): open it again` : conflicted ? 'it changed elsewhere, so your last changes were not saved: open it again' : readOnly ? 'opened read-only: edits would not be saved' : undefined);
       try {
         mounted = mountSeed(seed, el, openOptions.space, locked);
       } catch (error) {
@@ -554,6 +555,16 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
             ? { ok: false, succeeded: [], failed: [{ id: group, code: 'violation', message: 'this layout stores no separate name for a group: rename it by id' }] }
             : rename(group, name, options);
       }
+      // a delete the store will not do would be shown and never saved: refuse it up front
+      if (store.refusesRemovals) {
+        const kept = (ids: readonly string[], what: string) => ({ ok: false, succeeded: [], failed: ids.map((id) => ({ id, code: 'violation', message: `${what} would remove a file, which this folder is opened not to do (removed: 'refuse')` })) });
+        if (mounted.port.deleteItems) mounted.port.deleteItems = (ids) => kept(ids, 'deleting');
+        if (codec?.params?.['members'] !== undefined) {
+          if (mounted.port.mergeGroups) mounted.port.mergeGroups = (from) => kept([from], 'merging');
+          const renameTo = mounted.port.renameGroup;
+          if (renameTo) mounted.port.renameGroup = (group, name, options) => (options.by === 'label' ? renameTo(group, name, options) : kept([group], 'renaming by id'));
+        }
+      }
       let alive = true;
       let queued = false;
       let chain: Promise<void> = Promise.resolve();
@@ -566,7 +577,9 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         chain = chain.then(async () => {
           if (!conflicted) await store.save(await encode(snapshot));
         }).catch((error) => {
-          conflicted ||= error instanceof BackendConflictError; // our copy is stale: no later save can succeed
+          if (error instanceof BackendRefusedError) refusal = error.message;
+          // our copy is stale, or holds what the store refuses: no later save can succeed
+          conflicted ||= error instanceof BackendConflictError || error instanceof BackendRefusedError;
           lastSaved = undefined; // the next change tries again with the whole state
           report(error);
           if (conflicted && alive) mounted.model.refresh(); // redraw with the commands off

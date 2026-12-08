@@ -130,6 +130,18 @@ describe('app.open after a conflict, and over a layout it cannot write back', ()
     expect(await fs.readFile(join(root, 'b.json'), 'utf8')).toBe('{"tags":[]}');
   });
 
+  it('turns a delete down up front when the folder removes nothing', async () => {
+    const { opened, errors, tag } = await start({ 'a.json': '{"tags":[]}', 'b.json': '{"tags":[]}' });
+    opened.model.dispatch('select', { ids: ['a'] });
+    expect(opened.model.dispatch('delete', {}).ok).toBe(false);
+    expect(opened.toSeed().records.map((r) => r.id)).toContain('a');
+    await tag('b', 'later');
+    expect(errors).toEqual([]);
+    expect(opened.conflicted).toBe(false);
+    expect(await fs.readFile(join(root, 'b.json'), 'utf8')).toContain('later');
+    opened.destroy();
+  });
+
   it('opens read-only, showing the data, when an item has the name of a tag', async () => {
     const { opened, errors } = await start({ 'a.json': '{"tags":["b"],"note":"n"}', 'b.json': '{"tags":[],"note":"m"}' });
     expect(opened.readOnly).toBe(true);

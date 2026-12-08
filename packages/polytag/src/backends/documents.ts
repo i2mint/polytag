@@ -30,6 +30,18 @@ export interface FetchReply {
   readonly headers?: { get(name: string): string | null };
 }
 
+/**
+ * A save the store will refuse again however often it is tried, because of what the
+ * document now holds. The facade stops taking edits, as after a conflict.
+ */
+export class BackendRefusedError extends Error {
+  readonly code = 'refused';
+  constructor(message: string) {
+    super(message);
+    this.name = 'BackendRefusedError';
+  }
+}
+
 /** Someone else changed the document since it was read: load it again before saving. */
 export class BackendConflictError extends Error {
   readonly code = 'conflict';
@@ -80,6 +92,8 @@ export interface DocumentStore {
   readonly codecParams?: Readonly<Record<string, unknown>>;
   /** `false`: a stored document the caller cannot use is never saved over (many files, not one document). */
   readonly replaceable?: boolean;
+  /** `true`: a save that would remove something stored is refused, so the view does not offer to. */
+  readonly refusesRemovals?: boolean;
 }
 
 export type Runtime = 'browser' | 'node' | 'any';
