@@ -2,7 +2,8 @@
  * The default backends of the catalog (i2mint/polytag#2): where a collection's one JSON document
  * lives. A backend is a **document store** (`load` / `save`), so it does not know what a group is;
  * the facade keeps a collection seed in it. Entries: `inMemory`, `localStorage` (a `Storage`),
- * `http` (GET and PUT of one URL, with headers: secret), `fs` (a file, Node; the environment passes `fs`). Each says which runtimes it works in, whether
+ * `http` (GET and PUT of one URL, with headers: secret), `fs` (a file, Node; the environment passes `fs`),
+ * `folder` (a file per item, Node: `folder.ts`). Each says which runtimes it works in, whether
  * the environment can run it (`supports`), and its option fields (for a form), marking the secret ones.
  *
  * The environment is passed in (`BackendEnv`: a `storage`, a `fetch`), never reached for as a global:
@@ -14,6 +15,7 @@
 
 import { z } from 'zod';
 import { createRegistry, type Registry } from '../internal/registry.js';
+import { folderBackend } from './folder.js';
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -71,6 +73,13 @@ export interface DocumentStore {
    * racing inside one save are not). Absent: not said.
    */
   readonly conflicts?: 'atomic' | 'between-saves';
+  /**
+   * What the store knows about its document's layout, as params of the codec that reads it (the
+   * `folder` backend's file template). The store's own layout wins over the caller's params.
+   */
+  readonly codecParams?: Readonly<Record<string, unknown>>;
+  /** `false`: a stored document the caller cannot use is never saved over (many files, not one document). */
+  readonly replaceable?: boolean;
 }
 
 export type Runtime = 'browser' | 'node' | 'any';
@@ -353,10 +362,10 @@ const httpBackend: BackendDescriptor<z.infer<typeof httpOptions>> = {
   },
 };
 
-/** A catalog holding `inMemory`, `localStorage`, `http` and `fs`. */
+/** A catalog holding `inMemory`, `localStorage`, `http`, `fs` and `folder`. */
 export function defaultBackends(): Registry<BackendDescriptor<any>> {
   const catalog = createRegistry<BackendDescriptor<any>>((d) => d.name, { kind: 'backend' });
-  for (const d of [inMemory, localStorageBackend, httpBackend, fsBackend]) catalog.register(d);
+  for (const d of [inMemory, localStorageBackend, httpBackend, fsBackend, folderBackend]) catalog.register(d);
   return catalog;
 }
 

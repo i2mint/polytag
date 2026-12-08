@@ -13,7 +13,7 @@
  * back. Keys that do not match `path`, and entries that are not records, are `residue`; a write
  * produces only the sidecar entries.
  *
- * The keys are file paths a program may write to, so one rule ({@link safePath}) holds on both
+ * The keys are file paths a program may write to, so one rule (`internal/paths.ts`) holds on both
  * sides: relative, no `..`, `.` or empty segment, no backslash or NUL. A template that breaks it is
  * refused, an entry that does is not read, and an item whose path would is not written; nor are two
  * items whose files could not both exist (one path a folder of the other, or equal but for case).
@@ -22,6 +22,7 @@
 
 import { z } from 'zod';
 import { isPlainObject } from '../formats/index.js';
+import { safePath } from '../internal/paths.js';
 import { type Diagnostic, type Detection, defineGrammar, noDetection, type ParseResult } from '../grammar.js';
 import { type Reduction, loss } from '../loss.js';
 import type { SpaceSnapshot } from '../model/snapshot.js';
@@ -75,9 +76,6 @@ function idOf(path: string, template: string): string | undefined {
 }
 
 const pathOf = (id: string, template: string): string => template.split(ID).join(id);
-
-/** A relative path that stays under its root and names one file, spelled one way. */
-const safePath = (path: string): boolean => !/[\0\\]|^[A-Za-z]:/.test(path) && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 
 /** The id a path holds under `template`, when the path is a safe one that matches it. */
 const readableId = (path: string, template: string): string | undefined => {
@@ -180,6 +178,10 @@ export const sidecars = defineGrammar<SidecarsParams>({
       const inside = own(value, p.idKey);
       if (inside !== undefined && String(inside) !== id) note(path, `its '${p.idKey}' (${String(inside)}) differs from the path's id; the path's is used`, id);
       matched.push({ path, record: Object.fromEntries([[p.idKey, id], ...Object.entries(value).filter(([k]) => k !== p.idKey)]) });
+    }
+    const carrying = Object.entries(input).filter(([path, v]) => readableId(path, p.path) !== undefined && isPlainObject(v) && own(v, p.idKey) !== undefined);
+    if (!p.writeId && carrying.length && carrying.length < matched.length) {
+      note(carrying[0]![0], `only some files carry '${p.idKey}': writing would remove it from them (set writeId to add it to all)`);
     }
     const read = tagsArray.parse(
       matched.map((m) => m.record),

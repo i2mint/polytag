@@ -1,0 +1,63 @@
+/**
+ * `app.open` over files already on disk: the `folder` backend with the `sidecars` codec
+ * (the layouts of i2mint/polytag#7 and #8).
+ *
+ * @vitest-environment jsdom
+ */
+import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { polytag } from '../src/index.js';
+
+let root: string;
+afterEach(async () => {
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+describe('app.open over a folder it cannot use', () => {
+  it('never saves over it, even with replace and delete', async () => {
+    root = await fs.mkdtemp(join(tmpdir(), 'polytag-open-'));
+    for (const [id, text] of [['a', '{"tags":[]}'], ['c', '[1,2]']] as const) {
+      await fs.mkdir(join(root, `docs/${id}`), { recursive: true });
+      await fs.writeFile(join(root, `docs/${id}/meta.json`), text);
+    }
+    const app = await polytag({
+      data: { seed: { records: [], spaces: { groups: { nodes: [], edges: [] } } } },
+      backend: { name: 'folder', options: { root, path: 'docs/{id}/meta.json', removed: 'delete' } },
+    });
+    const opened = await app.open(document.createElement('div'), { env: { fs } as never, codec: { grammar: 'sidecars' }, onInvalidStored: 'replace', onError: () => {} });
+    expect(opened.readOnly).toBe(true);
+    opened.model.dispatch('create-item', {});
+    opened.destroy();
+    await opened.flush();
+    expect((await fs.readdir(join(root, 'docs'))).sort()).toEqual(['a', 'c']);
+    expect(await fs.readFile(join(root, 'docs/c/meta.json'), 'utf8')).toBe('[1,2]');
+  });
+});
+
+describe('app.open over a folder of sidecars', () => {
+  it('reads one file as one item by the backend template, and saves a tag back to it', async () => {
+    root = await fs.mkdtemp(join(tmpdir(), 'polytag-open-'));
+    await fs.mkdir(join(root, 'docs/d1'), { recursive: true });
+    await fs.writeFile(join(root, 'docs/d1/meta.json'), '{"tags":["review"],"source":"a"}');
+    const app = await polytag({
+      data: { seed: { records: [], spaces: { groups: { nodes: [], edges: [] } } } },
+      backend: { name: 'folder', options: { root, path: 'docs/{id}/meta.json' } },
+    });
+    const errors: Error[] = [];
+    const opened = await app.open(document.createElement('div'), { env: { fs } as never, codec: { grammar: 'sidecars' }, onError: (e) => errors.push(e) });
+
+    expect(errors).toEqual([]);
+    expect(opened.readOnly).toBe(false);
+    expect(opened.toSeed().records.map((r) => r.id)).toEqual(['d1']);
+
+    opened.model.dispatch('select', { ids: ['d1'] });
+    opened.model.dispatch('tag-new', { name: 'urgent' });
+    await opened.flush();
+    opened.destroy();
+    await opened.flush();
+    expect(errors).toEqual([]);
+    expect(JSON.parse(await fs.readFile(join(root, 'docs/d1/meta.json'), 'utf8'))).toEqual({ source: 'a', tags: ['review', 'urgent'] });
+  });
+});
