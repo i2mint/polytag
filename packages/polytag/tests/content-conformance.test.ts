@@ -166,6 +166,36 @@ describe('the fs content backend', () => {
     expect(await store.headContent!('d', 'f')).toEqual({ _tag: 'ContentRef', itemId: 'd', field: 'f', size: 3 });
   });
 
+  it('a sidecar of another write of the same size does not speak for these bytes', async () => {
+    const { root, store } = await open();
+    await store.setContent('d', 'f', 'old', { mimeType: 'image/png', hash: 'H-old' });
+    const path = join(root, 'd', 'f');
+    await fsp.writeFile(`${path}.x`, 'new'); // a crash after the content moved, before the sidecar
+    await fsp.rename(`${path}.x`, path);
+    expect(await store.headContent!('d', 'f')).toEqual({ _tag: 'ContentRef', itemId: 'd', field: 'f', size: 3 });
+  });
+
+  it('two writers crossing never leave one write\'s hash on the other\'s bytes', async () => {
+    const { store } = await open();
+    for (let round = 0; round < 20; round++) {
+      await Promise.all(['A', 'B'].map((w) => store.setContent('d', 'f', w.repeat(4), { hash: `H-${w}` })));
+      const ref = await store.headContent!('d', 'f');
+      const text = await textOf(await store.getContent('d', 'f'));
+      if (ref?.hash) expect(ref.hash).toBe(`H-${text[0]}`);
+    }
+  });
+
+  it('a sidecar written before stamps (size only) still counts', async () => {
+    const { root, store } = await open();
+    await store.setContent('d', 'f', 'abc', { mimeType: 'image/png', hash: 'H' });
+    const meta = (await readdir(join(root, 'd', '.meta')))[0]!;
+    const sidecar = JSON.parse(await fsp.readFile(join(root, 'd', '.meta', meta), 'utf8'));
+    expect(sidecar.stamp).toBeTypeOf('string');
+    delete sidecar.stamp;
+    await fsp.writeFile(join(root, 'd', '.meta', meta), JSON.stringify(sidecar));
+    expect(await store.headContent!('d', 'f')).toMatchObject({ mimeType: 'image/png', hash: 'H', size: 3 });
+  });
+
   it('parallel ifAbsent writers all get the winner\'s reference, mime type included', async () => {
     const { store } = await open();
     const refs = await Promise.all([1, 2, 3, 4].map((n) => store.setContent('d', 'f', `v${n}`.repeat(n), { mimeType: `m/${n}`, ifAbsent: true })));

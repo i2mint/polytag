@@ -115,8 +115,8 @@ export interface FsBytesLike {
   /** Makes `to` another name of `from`, failing with `EEXIST` when `to` exists: the atomic "only if absent". */
   link(from: string, to: string): Promise<void>;
   unlink(path: string): Promise<void>;
-  /** The size of a file; rejects with `ENOENT` when it is not there. */
-  stat(path: string): Promise<{ readonly size: number }>;
+  /** The size of a file; rejects with `ENOENT` when it is not there. `ino` and `mtimeMs`, when given, tell one write from another. */
+  stat(path: string): Promise<{ readonly size: number; readonly ino?: number | bigint; readonly mtimeMs?: number }>;
 }
 
 const isBytesFs = (fs: unknown): fs is FsBytesLike => {
@@ -198,23 +198,30 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
       if (typeof Blob !== 'undefined' && content instanceof Blob) return new Uint8Array(await content.arrayBuffer());
       throw new Error('fs content must be a string, bytes (an ArrayBuffer or a typed array) or a Blob; a stream is not: read it first');
     };
-    /** Write beside, then move into place: a reader sees the old file or the new one, never half of one. */
-    const putFile = async (path: string, data: Uint8Array | string, onlyIfAbsent: boolean): Promise<boolean> => {
+    /** Which write a file is: its inode and modification time (both kept by a rename or a link), when the file system gives them. */
+    const stampOf = (st: { ino?: number | bigint; mtimeMs?: number }): string | undefined =>
+      st.ino !== undefined && st.mtimeMs !== undefined ? `${st.ino}:${st.mtimeMs}` : undefined;
+    /**
+     * Write beside, then move into place: a reader sees the old file or the new one, never half of one.
+     * Returns the written file's stamp (taken before the move, so a writer that replaces it right after cannot lend it its own), `null` when `onlyIfAbsent` found it there.
+     */
+    const putFile = async (path: string, data: Uint8Array | string, onlyIfAbsent: boolean): Promise<string | undefined | null> => {
       const tmp = temp(path);
       try {
         await fs.writeFile(tmp, data);
+        const stamp = stampOf(await fs.stat(tmp));
         if (onlyIfAbsent) {
           try {
             await fs.link(tmp, path);
           } catch (error) {
-            if ((error as { code?: string } | null)?.code === 'EEXIST') return false;
+            if ((error as { code?: string } | null)?.code === 'EEXIST') return null;
             throw error;
           }
           await fs.unlink(tmp);
-          return true;
+          return stamp;
         }
         await fs.rename(tmp, path);
-        return true;
+        return stamp;
       } catch (error) {
         const code = (error as { code?: string } | null)?.code;
         throw Object.assign(new Error(`fs content backend: cannot write ${JSON.stringify(path)}: ${error instanceof Error ? error.message : String(error)}`, { cause: error }), code ? { code } : {});
@@ -224,20 +231,24 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
     };
     const head = async (id: string, field: string): Promise<ContentRef | null> => {
       let size: number;
+      let stamp: string | undefined;
       try {
-        size = (await fs.stat(fileOf(id, field))).size;
+        const st = await fs.stat(fileOf(id, field));
+        size = st.size;
+        stamp = stampOf(st);
       } catch (error) {
         if (enoent(error)) return null;
         throw error;
       }
-      let sidecar: Partial<ContentRef> = {};
+      let sidecar: Partial<ContentRef> & { stamp?: string } = {};
       try {
-        sidecar = JSON.parse(new TextDecoder().decode(await fs.readFile(metaOf(id, field)))) as Partial<ContentRef>;
+        sidecar = JSON.parse(new TextDecoder().decode(await fs.readFile(metaOf(id, field)))) as Partial<ContentRef> & { stamp?: string };
       } catch {
         // no sidecar (a write that stopped between the two files): what the file itself says
       }
-      // a sidecar of an older write (a crash between the two files) must not speak for these bytes: it counts only when it knows this size
-      const mine = sidecar.size === size ? sidecar : {};
+      // a sidecar of another write (a crash between the two files, or two writers crossing) must not speak for these bytes:
+      // it counts only when it names this write (its stamp), or, written without one, knows this size
+      const mine = sidecar.size === size && (sidecar.stamp === undefined || sidecar.stamp === stamp) ? sidecar : {};
       return { _tag: 'ContentRef', itemId: id, field, ...(mine.mimeType ? { mimeType: mine.mimeType } : {}), size, ...(mine.hash ? { hash: mine.hash } : {}) };
     };
     /** After losing an `ifAbsent` race: the winner's sidecar follows its content, so give it a moment. */
@@ -259,9 +270,9 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
         const data = await bytesOf(content);
         await fs.mkdir(`${dirOf(id)}/.meta`, { recursive: true });
         const mimeType = init.mimeType ?? (typeof Blob !== 'undefined' && content instanceof Blob && content.type ? content.type : typeof content === 'string' ? 'text/plain' : undefined);
-        const wrote = await putFile(fileOf(id, field), data, init.ifAbsent === true);
-        if (!wrote) return settledHead(id, field); // there already: what is stored stays
-        await putFile(metaOf(id, field), JSON.stringify({ size: data.byteLength, ...(mimeType ? { mimeType } : {}), ...(init.hash ? { hash: init.hash } : {}) }), false);
+        const stamp = await putFile(fileOf(id, field), data, init.ifAbsent === true);
+        if (stamp === null) return settledHead(id, field); // there already: what is stored stays
+        await putFile(metaOf(id, field), JSON.stringify({ size: data.byteLength, ...(stamp ? { stamp } : {}), ...(mimeType ? { mimeType } : {}), ...(init.hash ? { hash: init.hash } : {}) }), false);
         return { _tag: 'ContentRef', itemId: id, field, ...(mimeType ? { mimeType } : {}), size: data.byteLength, ...(init.hash ? { hash: init.hash } : {}) };
       },
       async getContent(id, field) {
