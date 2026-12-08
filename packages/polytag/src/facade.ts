@@ -141,7 +141,8 @@ export interface OpenedApp extends MountedApp {
   /**
    * True once a save was refused because the stored document changed elsewhere (`onError` got the
    * `BackendConflictError`). Nothing is saved from then on, whatever the view shows: `destroy()` and
-   * `open` again to read what is there now.
+   * `open` again to read what is there now. The view still takes edits, here and when `readOnly`:
+   * a host that cares disables or replaces it.
    */
   readonly conflicted: boolean;
   /** Resolves when the saves asked for so far are done (a failed save is in `onError`, not thrown). */
