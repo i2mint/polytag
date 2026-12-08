@@ -353,7 +353,7 @@ const httpBackend: BackendDescriptor<z.infer<typeof httpOptions>> = {
         const body = JSON.stringify(d);
         if (byteLength(body) > maxBytes) throw new Error(`http backend: the document is larger than ${maxBytes} bytes`);
         const { reply } = await request('PUT', body);
-        if (reply.status === 412) throw new BackendConflictError(`the document at ${where} changed elsewhere since it was read: load it again before saving`);
+        if (reply.status === 412 || reply.status === 409) throw new BackendConflictError(`the document at ${where} changed elsewhere since it was read: load it again before saving`);
         if (!reply.ok) throw new Error(`http backend: PUT ${where} answered ${reply.status}`);
         etag = reply.headers?.get('etag') ?? undefined;
         absent = false;

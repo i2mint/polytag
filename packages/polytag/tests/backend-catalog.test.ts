@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createBackend, defaultBackends, listBackends, type BackendEnv } from '../src/backends/index.js';
+import { BackendConflictError, createBackend, defaultBackends, listBackends, type BackendEnv } from '../src/backends/index.js';
 
 /** A Storage that is a Map. */
 const fakeStorage = (initial: Record<string, string> = {}) => {
@@ -146,6 +146,13 @@ describe('the backends, review fixes', () => {
     const small = await createBackend(defaultBackends(), 'http', { url: 'https://h/x', maxBytes: 30 }, { fetch: (async () => reply(200, wide)) as never });
     await expect(small.load()).rejects.toThrow(/larger than/);
     await expect(small.save({ big: 'x'.repeat(100) })).rejects.toThrow(/larger than/);
+  });
+
+  it('http takes a 409 for a conflict too', async () => {
+    const fetch = (async (_url: string, init: { method?: string }) => (init.method === 'PUT' ? { ok: false, status: 409, text: async () => '', headers: { get: () => null } } : { ok: false, status: 404, text: async () => '', headers: { get: () => null } })) as never;
+    const store = await createBackend(defaultBackends(), 'http', { url: 'https://x.test/doc' }, { fetch });
+    await store.load();
+    await expect(store.save({})).rejects.toBeInstanceOf(BackendConflictError);
   });
 
   it('http keeps the ETag it read and sends it back as If-Match; a 412 is a conflict', async () => {

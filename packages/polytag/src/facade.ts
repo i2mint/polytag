@@ -31,7 +31,7 @@
  */
 
 import { PROFILES, createGroupSpace, inferProfile, resolveProfile, type Edge, type Node } from '@zodal/groups-core';
-import { createBackend, defaultBackends, defaultContentBackends, type BackendDescriptor, type BackendEnv, type ContentBackendDescriptor, type ContentStore } from './backends/index.js';
+import { BackendConflictError, createBackend, defaultBackends, defaultContentBackends, type BackendDescriptor, type BackendEnv, type ContentBackendDescriptor, type ContentStore } from './backends/index.js';
 import type { Registry } from './internal/registry.js';
 import { capabilitiesOf } from './capabilities.js';
 import { collectionPortOf, type SeedPort } from './seed-port.js';
@@ -138,6 +138,13 @@ export interface OpenedApp extends MountedApp {
   readonly readOnly: boolean;
   /** The content store of a `bifurcated` backend (its `content` half), by record id and field; absent otherwise. */
   readonly content?: ContentStore;
+  /**
+   * True once a save was refused because the stored document changed elsewhere (`onError` got the
+   * `BackendConflictError`). Nothing is saved from then on, whatever the view shows: `destroy()` and
+   * `open` again to read what is there now. The view still takes edits, here and when `readOnly`:
+   * a host that cares disables or replaces it.
+   */
+  readonly conflicted: boolean;
   /** Resolves when the saves asked for so far are done (a failed save is in `onError`, not thrown). */
   flush(): Promise<void>;
 }
@@ -470,18 +477,23 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         readParams = read.params;
         return toCollectionSeed(read, { primary });
       };
-      /** What is saved: the seed, or the layout written through the codec (refused when it would lose something nobody agreed to lose). */
-      const encode = async (seed: CollectionSeed): Promise<unknown> => {
-        if (!codec) return seed;
+      /** The seed written through the codec, with what that would lose. */
+      const writeLayout = async (codec: OpenCodec, seed: CollectionSeed) => {
         const parts = fromCollectionSeed(seed, { primary });
         // a group made in the app with the name typed for it ("Brand New" -> brand-new) has a label that is only its id spelt out: nothing to lose
         const plain = (n: SnapshotNode): SnapshotNode => (typeof n.label === 'string' && n.label.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') === n.id ? omitLabel(n) : n);
         const items = new Set(seed.records.map((r) => r.id)); // an item's label is its own, whatever it says
         const space: SpaceSnapshot = { nodes: parts.space.nodes.map((n) => (items.has(n.id) ? n : plain(n))), edges: parts.space.edges };
         const params = { ...(readParams ?? {}), ...codec.params, ...store.codecParams };
-        const written = await writeText(space, { format: 'json', grammar: codec.grammar, ...(Object.keys(params).length ? { params } : {}), spaces: parts.spaces });
+        return writeText(space, { format: 'json', grammar: codec.grammar, ...(Object.keys(params).length ? { params } : {}), spaces: parts.spaces });
+      };
+      const lost = (loss: LossReport): string => loss.losses.filter((l) => l.severity !== 'encode').map((l) => `${l.count} (${l.kind})`).join(', ');
+      /** What is saved: the seed, or the layout written through the codec (refused when it would lose something nobody agreed to lose). */
+      const encode = async (seed: CollectionSeed): Promise<unknown> => {
+        if (!codec) return seed;
+        const written = await writeLayout(codec, seed);
         if (!written.loss.lossless && !(await (openOptions.onLoss ?? (() => false))(written.loss))) {
-          throw new Error(`not saved: writing this layout would lose ${written.loss.losses.filter((l) => l.severity !== 'encode').map((l) => `${l.count} (${l.kind})`).join(', ')}; pass onLoss to agree to it`);
+          throw new Error(`not saved: writing this layout would lose ${lost(written.loss)}; pass onLoss to agree to it`);
         }
         return JSON.parse(written.text) as unknown;
       };
@@ -505,7 +517,19 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         if (problem || !decoded) {
           report(new Error(`the stored document is not a collection this view can use (${problem})`));
           readOnly = !mayReplace;
-        } else seed = decoded;
+        } else {
+          seed = decoded;
+          // A document that cannot be written back as it is would refuse every save: say so now.
+          if (codec && !openOptions.onLoss) {
+            try {
+              const { loss } = await writeLayout(codec, decoded);
+              if (!loss.lossless) throw new Error(`writing it back would lose ${lost(loss)}; pass onLoss to agree to it`);
+            } catch (error) {
+              report(new Error(`opened read-only: ${error instanceof Error ? error.message : String(error)}`));
+              readOnly = true;
+            }
+          }
+        }
       }
       let mounted: MountedApp;
       try {
@@ -519,14 +543,18 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       }
       let alive = true;
       let queued = false;
+      let conflicted = false;
       let chain: Promise<void> = Promise.resolve();
       let lastSaved = readOnly ? undefined : JSON.stringify(mounted.toSeed());
       const write = (): void => {
         const text = JSON.stringify(mounted.toSeed());
-        if (text === lastSaved) return; // looking is not a change: do not write (and do not erase another writer's)
+        if (conflicted || text === lastSaved) return; // looking is not a change: do not write (and do not erase another writer's)
         const snapshot = JSON.parse(text) as CollectionSeed;
         lastSaved = text;
-        chain = chain.then(async () => store.save(await encode(snapshot))).catch((error) => {
+        chain = chain.then(async () => {
+          if (!conflicted) await store.save(await encode(snapshot));
+        }).catch((error) => {
+          conflicted ||= error instanceof BackendConflictError; // our copy is stale: no later save can succeed
           lastSaved = undefined; // the next change tries again with the whole state
           report(error);
         });
@@ -543,6 +571,9 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       return {
         ...mounted,
         readOnly,
+        get conflicted() {
+          return conflicted;
+        },
         ...(content ? { content } : {}),
         flush: async () => {
           await Promise.resolve();
