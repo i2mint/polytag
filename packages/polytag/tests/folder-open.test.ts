@@ -61,3 +61,33 @@ describe('app.open over a folder of sidecars', () => {
     expect(JSON.parse(await fs.readFile(join(root, 'docs/d1/meta.json'), 'utf8'))).toEqual({ source: 'a', tags: ['review', 'urgent'] });
   });
 });
+
+describe('app.open over item files and group files', () => {
+  it('keeps both: a tag goes to the item file, a membership to the group file', async () => {
+    root = await fs.mkdtemp(join(tmpdir(), 'polytag-open-'));
+    await fs.mkdir(join(root, 'docs/d1'), { recursive: true });
+    await fs.mkdir(join(root, 'groups'), { recursive: true });
+    await fs.writeFile(join(root, 'docs/d1/meta.json'), '{"tags":["review"]}');
+    await fs.writeFile(join(root, 'groups/morning.json'), '{"docs":["d1"]}');
+    const app = await polytag({
+      data: { seed: { records: [], spaces: { tags: { nodes: [], edges: [] } } } },
+      backend: { name: 'folder', options: { root, path: 'docs/{id}/meta.json', also: ['groups/{id}.json'] } },
+    });
+    const errors: Error[] = [];
+    const opened = await app.open(document.createElement('div'), {
+      env: { fs } as never,
+      codec: { grammar: 'sidecars', primary: 'tags', params: { members: { path: 'groups/{id}.json', key: 'docs' } } },
+      onError: (e) => errors.push(e),
+    });
+    expect(errors).toEqual([]);
+    expect(Object.keys(opened.toSeed().spaces).sort()).toEqual(['groups', 'tags']);
+    opened.model.dispatch('select', { ids: ['d1'] });
+    opened.model.dispatch('tag-new', { name: 'urgent' });
+    await opened.flush();
+    opened.destroy();
+    await opened.flush();
+    expect(errors).toEqual([]);
+    expect(JSON.parse(await fs.readFile(join(root, 'docs/d1/meta.json'), 'utf8'))).toEqual({ tags: ['review', 'urgent'] });
+    expect(await fs.readFile(join(root, 'groups/morning.json'), 'utf8')).toBe('{"docs":["d1"]}');
+  });
+});

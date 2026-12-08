@@ -2,7 +2,8 @@
  * The `folder` backend (Node): a document kept as many small JSON files. The document is a map from
  * each file's path (relative to `root`) to its content, for the files matching `path`
  * (`docs/{id}/meta.json`, or `{id}.json` beside other files): what the `sidecars` grammar reads, so
- * `app.open(el, { codec: { grammar: 'sidecars' } })` works over files already on disk.
+ * `app.open(el, { codec: { grammar: 'sidecars' } })` works over files already on disk. `also` adds
+ * further templates whose files are part of the same document (`groups/{id}.json`, one per group).
  *
  * A save writes only the files whose content changed, key order aside (the others keep their bytes),
  * each beside itself and then renamed over. It checks every file it is about to change against what it last read
@@ -42,13 +43,15 @@ const isFolderFs = (fs: unknown): fs is FolderFsLike => {
 
 const ID = '{id}';
 
+const template = z
+  .string()
+  .refine((p) => p.split(ID).length === 2, `path needs '${ID}' exactly once`)
+  .refine((p) => safePath(p.split(ID).join('x')), 'path must be relative, with no "..", "." or empty segment and no backslash');
+
 const folderOptions = z.strictObject({
   root: z.string().min(1).max(4096).refine((p) => !p.includes('\0'), 'root must not contain a NUL character'),
-  path: z
-    .string()
-    .default(`${ID}.json`)
-    .refine((p) => p.split(ID).length === 2, `path needs '${ID}' exactly once`)
-    .refine((p) => safePath(p.split(ID).join('x')), 'path must be relative, with no "..", "." or empty segment and no backslash'),
+  path: template.default(`${ID}.json`),
+  also: z.array(template).max(16).default([]),
   removed: z.enum(['refuse', 'delete']).default('refuse'),
   nested: z.boolean().default(false),
   maxFiles: z.number().int().positive().max(1_000_000).default(20_000),
@@ -72,6 +75,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
   fields: [
     { name: 'root', label: 'Folder', type: 'string', required: true },
     { name: 'path', label: "Where each item's file is, with {id} once", type: 'string' },
+    { name: 'also', label: 'Further templates (group files)', type: 'json' },
     { name: 'removed', label: "A removed item's file: 'refuse' the save, or 'delete' it", type: 'string' },
     { name: 'nested', label: 'Ids may contain / (files in subfolders)', type: 'boolean' },
     { name: 'maxFiles', label: 'Most files', type: 'number' },
@@ -82,16 +86,22 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
     if (!r.success) throw new Error(`folder: ${r.error.issues.map((i) => `${i.path.join('.') || '(options)'}: ${i.message}`).join('; ')}`);
     return r.data;
   },
-  create: async ({ root, path: template, removed, nested, maxFiles }, env) => {
+  create: async ({ root, path: main, also, removed, nested, maxFiles }, env) => {
     const fs = env.fs;
     if (!isFolderFs(fs)) throw new Error('the folder backend is not available here (no file system with readdir and mkdir)');
     const base = root.replace(/[\\/]+$/, '');
-    const [head, tail] = template.split(ID) as [string, string];
-    const depth = template.split('/').length;
+    const templates = [main, ...also].map((text) => {
+      const [head, tail] = text.split(ID) as [string, string];
+      return { head, tail, depth: text.split('/').length, start: head.slice(0, head.lastIndexOf('/') + 1) };
+    });
+    const all = [main, ...also].map((t) => JSON.stringify(t)).join(' or ');
     const matches = (path: string): boolean =>
-      path.length > head.length + tail.length && path.startsWith(head) && path.endsWith(tail) && safePath(path) && (nested || path.split('/').length === depth);
-    // Only the folder the template fixes is walked, and (unless `nested`) only as deep as it goes.
-    const start = head.slice(0, head.lastIndexOf('/') + 1);
+      safePath(path) &&
+      templates.some(({ head, tail, depth }) => path.length > head.length + tail.length && path.startsWith(head) && path.endsWith(tail) && (nested || path.split('/').length === depth));
+    // Only the folders the templates fix are walked, and (unless `nested`) only as deep as they go.
+    const starts = [...new Set(templates.map((t) => t.start))].sort();
+    const roots = starts.filter((s) => !starts.some((other) => other !== s && s.startsWith(other)));
+    const deepest = Math.max(...templates.map((t) => t.depth));
     const absolute = (path: string): string => `${base}/${path}`;
 
     const read = async (path: string): Promise<string | null> => {
@@ -103,7 +113,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
       }
     };
     const list = async (): Promise<string[]> => {
-      const found: string[] = [];
+      const found = new Set<string>();
       try {
         await fs.realpath(base || '/');
       } catch (error) {
@@ -120,15 +130,15 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
         for (const entry of entries) {
           const path = `${dir}${entry.name}`;
           if (entry.isDirectory()) {
-            if (!entry.name.startsWith('.') && entry.name !== 'node_modules' && (nested || path.split('/').length < depth)) await walk(`${path}/`);
+            if (!entry.name.startsWith('.') && entry.name !== 'node_modules' && (nested || path.split('/').length < deepest)) await walk(`${path}/`);
           } else if (entry.isFile() && matches(path)) {
-            if (found.length >= maxFiles) throw new Error(`folder backend: more than ${maxFiles} files match ${JSON.stringify(template)}`);
-            found.push(path);
+            if (found.size >= maxFiles) throw new Error(`folder backend: more than ${maxFiles} files match ${all}`);
+            found.add(path);
           }
         }
       };
-      await walk(start);
-      return found.sort();
+      for (const start of roots) await walk(start);
+      return [...found].sort();
     };
     const parse = (path: string, text: string): unknown => {
       const number = inexact(text);
@@ -177,7 +187,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
     return {
       conflicts: 'between-saves',
       replaceable: false,
-      codecParams: { path: template },
+      codecParams: { path: main },
       load: async () => {
         const next = new Map<string, { text: string; value: string }>();
         const document: [string, unknown][] = [];
@@ -196,7 +206,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
         const entries = Object.entries(document);
         const stray = entries.filter(([path]) => !matches(path)).map(([path]) => path);
         if (stray.length) {
-          throw new Error(`folder backend: ${stray.slice(0, 3).map((p) => JSON.stringify(p)).join(', ')} ${stray.length > 3 ? `and ${stray.length - 3} more ` : ''}do not match ${JSON.stringify(template)}; open with a codec that writes one file per item (grammar 'sidecars')`);
+          throw new Error(`folder backend: ${stray.slice(0, 3).map((p) => JSON.stringify(p)).join(', ')} ${stray.length > 3 ? `and ${stray.length - 3} more ` : ''}do not match ${all}; open with a codec that writes one file per item (grammar 'sidecars')`);
         }
         const changed = entries.map(([path, content]) => ({ path, value: canonical(content), content })).filter(({ path, value }) => known.get(path)?.value !== value);
         const wanted = new Set(entries.map(([path]) => path));
