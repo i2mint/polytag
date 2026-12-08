@@ -23,7 +23,7 @@ const EXPECTED: Record<string, string[]> = {
     'isCompatible', 'limitValues', 'lossReport', 'membersMap', 'membersMapParams', 'nested', 'nestedParams',
     'noDetection', 'nodeHash', 'nodeLink', 'nodeLinkParams', 'oneHot', 'oneHotParams', 'planImport', 'planSeedImport', 'polytag',
     'positionalOrders', 'previewOf', 'readText', 'reduce', 'roundTrip', 'sameValue', 'scopeSpace',
-    'snapshotOf', 'stableStringify', 'suggestProfile', 'tagPaths', 'tagPathsParams', 'tagsArray', 'tagsArrayParams',
+    'sidecars', 'sidecarsParams', 'snapshotOf', 'stableStringify', 'suggestProfile', 'tagPaths', 'tagPathsParams', 'tagsArray', 'tagsArrayParams',
     'textCodec', 'toCollectionSeed', 'writeText',
   ],
   './formats': [

@@ -12,13 +12,14 @@ import { membersMap } from './members.js';
 import { nested } from './nested.js';
 import { nodeLink } from './node-link.js';
 import { oneHot } from './one-hot.js';
+import { sidecars } from './sidecars.js';
 import { tagPaths, tagsArray } from './tags.js';
 
 /** A grammar with any params, as a registry holds them. */
 export type AnyGrammar = GrammarCodec<any>;
 
-/** The v1 grammars. */
-export const defaultGrammars: readonly AnyGrammar[] = [nested, tagsArray, tagPaths, membersMap, edgeRows, delimited, oneHot, nodeLink];
+/** The default grammars: the eight of v1, and `sidecars` (a file per item). */
+export const defaultGrammars: readonly AnyGrammar[] = [nested, tagsArray, tagPaths, membersMap, edgeRows, delimited, oneHot, nodeLink, sidecars];
 
 /** A registry of grammars keyed by id. */
 export interface GrammarRegistry extends Registry<AnyGrammar> {
@@ -54,11 +55,12 @@ export const FORMAT_DEFAULTS: Readonly<Record<string, { readonly import: string;
   tsv: { import: 'delimited', export: 'edge-rows' },
 };
 
-export { delimited, edgeRows, membersMap, nested, nodeLink, oneHot, tagPaths, tagsArray };
+export { delimited, edgeRows, membersMap, nested, nodeLink, oneHot, sidecars, tagPaths, tagsArray };
 export { delimitedParams, type DelimitedParams } from './delimited.js';
 export { edgeRowsParams, type EdgeRowsParams } from './edge-rows.js';
 export { membersMapParams, type MembersMapParams } from './members.js';
 export { nestedParams, type NestedParams } from './nested.js';
 export { nodeLinkParams, type NodeLinkParams } from './node-link.js';
 export { oneHotParams, type OneHotParams } from './one-hot.js';
+export { sidecarsParams, type SidecarsParams } from './sidecars.js';
 export { tagPathsParams, tagsArrayParams, type TagPathsParams, type TagsArrayParams } from './tags.js';
