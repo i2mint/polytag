@@ -325,6 +325,25 @@ export async function taggedPort(collection: TaggedCollection<Record<string, unk
     tag: tagInto,
     untag: (ids, group) => write(async () => toWrite(await collection.untag(ids, group, { space }))),
     retag: (ids, { remove, add }) => write(async () => toWrite(await collection.bulkTag(ids, { space, add: [add], remove: [...remove] }))),
+    renameGroup: (group, name, { by }) =>
+      write(async () => {
+        const id = by === 'label' ? group : slugOf(name);
+        const label = inner.groups().find((g) => g.id === group)?.label;
+        const r = toWrite(await collection.renameGroup(group, by === 'label' ? name.trim() : id, { space, by }));
+        if (!r.ok) return r;
+        // a space that stores labels would go on showing the old one
+        if (by === 'label' || label === undefined || label === name.trim()) return { ...r, created: id };
+        const shown = toWrite(await collection.renameGroup(id, name.trim(), { space, by: 'label' }));
+        return { ...r, ok: shown.ok, failed: shown.failed, created: id, inverse: new Inverses([r.inverse, shown.inverse].filter((x) => x !== undefined)) };
+      }),
+    mergeGroups: (from, into) =>
+      write(async () => {
+        const parents = new Map(inner.groups().map((g) => [g.id, g.parents ?? []]));
+        const under = (child: string, ancestor: string, seen = new Set<string>()): boolean =>
+          (parents.get(child) ?? []).some((p) => p === ancestor || (!seen.has(p) && seen.add(p) !== undefined && under(p, ancestor, seen)));
+        if (under(into, from) || under(from, into)) return { ok: false, succeeded: [], failed: [{ id: from, code: 'violation', message: `${from} and ${into} are nested one in the other` }] };
+        return toWrite(await collection.mergeGroups(from, into, { space }));
+      }),
     createGroup: async (name) => {
       const slug = slugOf(name);
       if (!slug) return { ok: false, succeeded: [], failed: [{ id: '', code: 'invalid', message: 'a tag needs a name' }] };

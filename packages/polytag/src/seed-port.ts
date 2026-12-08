@@ -145,6 +145,19 @@ export function collectionPortOf(seed: CollectionSeed, options: SeedPortOptions 
     const occurrence = sp().edges.filter((e) => e.parent === parent && e.child === child && e.kind === CONTAINS).length;
     sp().edges.push({ id: defaultEdgeId(parent, child, CONTAINS, occurrence), parent, child, kind: CONTAINS });
   };
+  /**
+   * `e` between other ends. An id the caller chose is kept; a default one is made again for the new
+   * ends (counting parallel edges in `seen`), so that a later edge cannot be given the same.
+   */
+  const repoint = (e: SnapshotEdge, parent: string, child: string, seen: Map<string, number>): SnapshotEdge => {
+    const parallel = sp().edges.filter((x) => x.parent === e.parent && x.child === e.child && x.kind === e.kind).length;
+    const isDefault = Array.from({ length: parallel + 1 }, (_, n) => defaultEdgeId(e.parent, e.child, e.kind, n)).includes(e.id);
+    if (!isDefault) return { ...e, parent, child };
+    const key = JSON.stringify([parent, child, e.kind]);
+    const n = seen.get(key) ?? 0;
+    seen.set(key, n + 1);
+    return { ...e, id: defaultEdgeId(parent, child, e.kind, n), parent, child };
+  };
   /** Why `id` cannot be put in `group`, or nothing. */
   const refusal = (id: string, group: string): PortFailure | undefined => {
     const i = ix();
@@ -293,6 +306,68 @@ export function collectionPortOf(seed: CollectionSeed, options: SeedPortOptions 
       }
       touched();
       return result(before, [...gone], []);
+    },
+    renameGroup(group, name, { by }) {
+      const before = snapshot();
+      const refuse = (message: string, code = 'violation'): WriteResult => result(before, [], [fail(group, message, undefined, code)]);
+      if (!isGroup(group)) return refuse(`there is no tag ${JSON.stringify(group)}`, 'unknown-group');
+      const clean = name.trim();
+      const id = by === 'label' ? group : clean.toLowerCase().replace(/\s+/g, '-');
+      if (!clean) return refuse('a tag needs a name', 'invalid');
+      if (id !== group && (ix().records.has(id) || ix().nodes.has(id) || isGroup(id))) {
+        return refuse(`${JSON.stringify(id)} is already ${isGroup(id) ? 'a tag: merge into it instead' : 'taken'}`);
+      }
+      const s = sp();
+      if (!s.nodes.some((n) => n.id === group)) s.nodes.push({ id: group });
+      s.nodes = s.nodes.map((n) => (n.id === group ? { ...n, id, label: clean } : n));
+      const to = (x: string): string => (x === group ? id : x);
+      const seen = new Map<string, number>();
+      s.edges = s.edges.map((e) => (e.parent === group || e.child === group ? repoint(e, to(e.parent), to(e.child), seen) : e));
+      touched();
+      return result(before, [group], [], id);
+    },
+    mergeGroups(from, into) {
+      const before = snapshot();
+      const refuse = (message: string, code = 'violation'): WriteResult => result(before, [], [fail(from, message, undefined, code)]);
+      if (!isGroup(from) || !isGroup(into) || from === into) return refuse('merging needs two different tags', 'unknown-group');
+      const i = ix();
+      if (i.familyRoots.has(from) || i.familyRoots.has(into)) return refuse('a family of tags is not merged');
+      const under = (child: string, ancestor: string, seen = new Set<string>()): boolean =>
+        (i.parents.get(child) ?? []).some((p) => p === ancestor || (!seen.has(p) && seen.add(p) !== undefined && under(p, ancestor, seen)));
+      if (under(into, from) || under(from, into)) return refuse(`${labelOfNode(from)} and ${labelOfNode(into)} are nested one in the other`);
+      const s = sp();
+      const key = (e: SnapshotEdge): string => JSON.stringify([e.parent, e.child, e.kind]);
+      const kept = s.edges.filter((e) => e.parent !== from && e.child !== from);
+      const have = new Set(kept.map(key));
+      for (const e of s.edges.filter((e) => e.parent === from || e.child === from)) {
+        // a moved membership has no rank in its new group
+        const { order: _order, ...rest } = e;
+        const parent = e.parent === from ? into : e.parent;
+        const child = e.child === from ? into : e.child;
+        const moved = repoint(rest as SnapshotEdge, parent, child, new Map());
+        if (!have.has(key(moved))) {
+          have.add(key(moved));
+          kept.push(moved);
+        }
+      }
+      // a family limit that the merged tags would break refuses the whole merge
+      const old = s.edges;
+      const nodes = s.nodes;
+      s.edges = kept;
+      s.nodes = nodes.filter((n) => n.id !== from);
+      touched();
+      for (const fam of ix().families.get(into) ?? []) {
+        for (const [child, parents] of ix().parents) {
+          const held = parents.filter((g) => (ix().families.get(g) ?? []).some((f) => f.name === fam.name));
+          if (held.includes(into) && held.length > fam.max) {
+            s.edges = old;
+            s.nodes = nodes;
+            touched();
+            return refuse(`${labelOfRecord(child)} would have more than ${fam.max} ${labelOfNode(fam.name)} tag${fam.max === 1 ? '' : 's'}`);
+          }
+        }
+      }
+      return result(before, [from], []);
     },
     revert(inverse) {
       if (typeof inverse !== 'object' || inverse === null || !tokens.has(inverse)) {
