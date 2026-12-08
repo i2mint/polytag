@@ -100,17 +100,18 @@ describe('app.open after a conflict, and over a layout it cannot write back', ()
     for (const [path, text] of Object.entries(files)) await fs.writeFile(join(root, path), text);
     const app = await polytag({ data: { seed: { records: [], spaces: { groups: { nodes: [], edges: [] } } } }, backend: { name: 'folder', options: { root } } });
     const errors: Error[] = [];
-    const opened = await app.open(document.createElement('div'), { env: { fs } as never, codec: { grammar: 'sidecars' }, onError: (e) => errors.push(e) });
+    const el = document.createElement('div');
+    const opened = await app.open(el, { env: { fs } as never, codec: { grammar: 'sidecars' }, onError: (e) => errors.push(e) });
     const tag = async (id: string, name: string) => {
       opened.model.dispatch('select', { ids: [id] });
       opened.model.dispatch('tag-new', { name });
       await opened.flush();
     };
-    return { opened, errors, tag };
+    return { opened, errors, tag, el };
   };
 
   it('says it is conflicted, reports once and saves nothing more', async () => {
-    const { opened, errors, tag } = await start({ 'a.json': '{"tags":[]}', 'b.json': '{"tags":[]}' });
+    const { opened, errors, tag, el } = await start({ 'a.json': '{"tags":[]}', 'b.json': '{"tags":[]}' });
     expect(opened.conflicted).toBe(false);
     await fs.writeFile(join(root, 'a.json'), '{"tags":["theirs"]}');
     await tag('a', 'mine');
@@ -120,6 +121,8 @@ describe('app.open after a conflict, and over a layout it cannot write back', ()
     expect(opened.model.commands().find((c) => c.id === 'tag-new')).toMatchObject({ enabled: false, reason: expect.stringContaining('open it again') });
     expect(opened.model.commands().find((c) => c.id === 'set-filter')!.enabled).toBe(true);
     expect(opened.model.dispatch('revert', { inverse: {} }).ok).toBe(false);
+    opened.model.dispatch('select', { ids: ['b'] });
+    for (const control of el.querySelectorAll<HTMLButtonElement>('[data-tag], [data-add] input, [data-add] button')) expect(control.disabled).toBe(true);
     opened.destroy();
     await opened.flush();
     expect(errors.map((e) => e.name)).toEqual(['BackendConflictError']);

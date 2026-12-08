@@ -868,6 +868,8 @@ export function createViewModel<R extends object = Record<string, unknown>>(
 
   /** The commands that write through the port, one at a time (ADR 0004 §3). */
   function* write(id: string, args: Record<string, unknown>, ctx: WriteContext): WriteSteps<CommandResult> {
+    const why = options.locked?.(); // a write that waited its turn may find the model locked meanwhile
+    if (why !== undefined) return refuse(why) as CommandResult;
     const ids = ctx.ids;
     /** Take the ids a write acted on out of the selection (what was selected meanwhile stays; a select-all made meanwhile stays one). */
     const deselect = (): void => {

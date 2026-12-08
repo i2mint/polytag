@@ -142,7 +142,8 @@ export interface OpenedApp extends MountedApp {
    * True once a save was refused because the stored document changed elsewhere (`onError` got the
    * `BackendConflictError`). Nothing is saved from then on, whatever the view shows: `destroy()` and
    * `open` again to read what is there now. Here, as when `readOnly`, the view's commands that write
-   * are off, with the reason.
+   * are off, with the reason. Edits made while the refused save was running are on screen and not
+   * saved, and writing to `port` directly is never saved in either state.
    */
   readonly conflicted: boolean;
   /** Resolves when the saves asked for so far are done (a failed save is in `onError`, not thrown). */
@@ -534,7 +535,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       let mounted: MountedApp;
       let conflicted = false;
       /** An edit that would never be saved is not taken. */
-      const locked = (): string | undefined => (conflicted ? 'it changed elsewhere: open it again to edit' : readOnly ? 'opened read-only: edits would not be saved' : undefined);
+      const locked = (): string | undefined => (conflicted ? 'it changed elsewhere, so your last changes were not saved: open it again' : readOnly ? 'opened read-only: edits would not be saved' : undefined);
       try {
         mounted = mountSeed(seed, el, openOptions.space, locked);
       } catch (error) {
