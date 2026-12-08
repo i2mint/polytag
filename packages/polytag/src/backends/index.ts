@@ -24,3 +24,4 @@ export function createBackendCatalog<D>(keyOf: (descriptor: D) => string): Regis
 
 export * from './documents.js';
 export * from './content.js';
+export type { DirEntryLike, FolderFsLike } from './folder.js';

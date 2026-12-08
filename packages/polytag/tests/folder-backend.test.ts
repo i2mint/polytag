@@ -1,0 +1,105 @@
+/**
+ * The `folder` backend: a document kept as one small JSON file per item, over a real file system in
+ * a temporary folder. Tag-agnostic.
+ */
+import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { BackendConflictError, createBackend, defaultBackends, listBackends, type BackendEnv } from '../src/backends/index.js';
+
+let root: string;
+const env = { fs } as unknown as BackendEnv;
+beforeEach(async () => {
+  root = await fs.mkdtemp(join(tmpdir(), 'polytag-folder-'));
+});
+afterEach(async () => {
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+const put = async (path: string, text: string) => {
+  await fs.mkdir(dirname(join(root, path)), { recursive: true });
+  await fs.writeFile(join(root, path), text);
+};
+const get = (path: string) => fs.readFile(join(root, path), 'utf8');
+const open = (options: Record<string, unknown> = {}) => createBackend(defaultBackends(), 'folder', { root, path: 'docs/{id}/meta.json', ...options }, env);
+const A = 'docs/a/meta.json';
+const B = 'docs/b/meta.json';
+
+describe('folder backend', () => {
+  it('is listed only where there is a file system that can list folders', () => {
+    expect(listBackends(defaultBackends(), env).map((d) => d.name)).toContain('folder');
+    expect(listBackends(defaultBackends(), { fs: {} as never }).map((d) => d.name)).not.toContain('folder');
+  });
+
+  it('reads the matching files only: not hidden folders, other names or links', async () => {
+    await put(A, '{"tags":["x"]}');
+    await put('docs/a/body.md', 'text');
+    await put('docs/.bin/meta.json', '{}');
+    await put('other/meta.json', '{}');
+    await fs.symlink(join(root, 'docs/a'), join(root, 'docs/link'));
+    expect(await (await open()).load()).toEqual({ [A]: { tags: ['x'] } });
+  });
+
+  it('has nothing to load in an empty or absent folder', async () => {
+    expect(await (await open()).load()).toBeUndefined();
+    expect(await (await open({ root: join(root, 'nowhere') })).load()).toBeUndefined();
+  });
+
+  it('writes only what changed, creating folders, and leaves no temporary file', async () => {
+    await put(A, '{"tags":["x"]}');
+    await put(B, '{"tags":[]}');
+    const store = await open();
+    await store.load();
+    await store.save({ [A]: { tags: ['x'] }, [B]: { tags: ['y'] }, 'docs/c/meta.json': { tags: [] } });
+    expect(await get(A)).toBe('{"tags":["x"]}'); // untouched: its own bytes
+    expect(JSON.parse(await get(B))).toEqual({ tags: ['y'] });
+    expect(JSON.parse(await get('docs/c/meta.json'))).toEqual({ tags: [] });
+    expect(await fs.readdir(join(root, 'docs/b'))).toEqual(['meta.json']);
+  });
+
+  it('refuses the whole save when a file it would change moved', async () => {
+    await put(A, '{"n":1}');
+    await put(B, '{"n":1}');
+    const store = await open();
+    await store.load();
+    await put(B, '{"n":9}');
+    await expect(store.save({ [A]: { n: 2 }, [B]: { n: 2 } })).rejects.toThrow(BackendConflictError);
+    expect(await get(A)).toBe('{"n":1}');
+    expect(await get(B)).toBe('{"n":9}');
+  });
+
+  it('does not overwrite a file it never saw', async () => {
+    const store = await open();
+    await store.load();
+    await put(A, '{"theirs":true}');
+    await expect(store.save({ [A]: {} })).rejects.toThrow(BackendConflictError);
+  });
+
+  it('deletes a file only when told it may', async () => {
+    await put(A, '{}');
+    await put(B, '{}');
+    const careful = await open();
+    await careful.load();
+    await expect(careful.save({ [A]: {} })).rejects.toThrow(/would be removed/);
+    expect(await get(B)).toBe('{}');
+    const allowed = await open({ removed: 'delete' });
+    await allowed.load();
+    await allowed.save({ [A]: {} });
+    await expect(get(B)).rejects.toThrow(/ENOENT/);
+  });
+
+  it('writes nowhere but where the template says', async () => {
+    const store = await open();
+    await store.load();
+    for (const path of ['../out.json', 'docs/../meta.json', 'docs/a/other.json', '/etc/x', 'records']) {
+      await expect(store.save({ [path]: {} })).rejects.toThrow(/do not match/);
+    }
+    await expect(open({ path: '../{id}.json' })).rejects.toThrow(/relative/);
+  });
+
+  it('names the file that is not JSON', async () => {
+    await put(A, 'nope');
+    await expect((await open()).load()).rejects.toThrow(/docs\/a\/meta\.json" is not JSON/);
+  });
+});

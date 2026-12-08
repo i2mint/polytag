@@ -460,7 +460,8 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
           checkSeed(doc);
           return doc;
         }
-        const read = await readText(JSON.stringify(doc), { format: 'json', grammar: codec.grammar, ...(codec.params ? { params: codec.params } : {}) });
+        const given = { ...store.codecParams, ...codec.params };
+        const read = await readText(JSON.stringify(doc), { format: 'json', grammar: codec.grammar, ...(Object.keys(given).length ? { params: given } : {}) });
         if (!read.ok) throw new Error(read.diagnostics.filter((d) => d.severity === 'error').map((d) => d.message).join('; ') || 'it does not read');
         // a read that had to guess (a repeated id, a coerced value) would be saved as the guess: not without a person looking at the file
         const warned = read.diagnostics.filter((d) => d.severity === 'warning');
@@ -475,7 +476,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         // a group made in the app with the name typed for it ("Brand New" -> brand-new) has a label that is only its id spelt out: nothing to lose
         const plain = (n: SnapshotNode): SnapshotNode => (typeof n.label === 'string' && n.label.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') === n.id ? omitLabel(n) : n);
         const space: SpaceSnapshot = { nodes: parts.space.nodes.map(plain), edges: parts.space.edges };
-        const params = { ...(readParams ?? {}), ...(codec.params ?? {}) };
+        const params = { ...(readParams ?? {}), ...store.codecParams, ...codec.params };
         const written = await writeText(space, { format: 'json', grammar: codec.grammar, ...(Object.keys(params).length ? { params } : {}), spaces: parts.spaces });
         if (!written.loss.lossless && !(await (openOptions.onLoss ?? (() => false))(written.loss))) {
           throw new Error(`not saved: writing this layout would lose ${written.loss.losses.filter((l) => l.severity !== 'encode').map((l) => `${l.count} (${l.kind})`).join(', ')}; pass onLoss to agree to it`);
