@@ -93,3 +93,41 @@ describe('app.open over item files and group files', () => {
     expect(await fs.readFile(join(root, 'groups/empty.json'), 'utf8')).toBe('{"id":"empty","label":"Empty","docs":[]}');
   });
 });
+
+describe('app.open after a conflict, and over a layout it cannot write back', () => {
+  const start = async (files: Record<string, string>) => {
+    root = await fs.mkdtemp(join(tmpdir(), 'polytag-open-'));
+    for (const [path, text] of Object.entries(files)) await fs.writeFile(join(root, path), text);
+    const app = await polytag({ data: { seed: { records: [], spaces: { groups: { nodes: [], edges: [] } } } }, backend: { name: 'folder', options: { root } } });
+    const errors: Error[] = [];
+    const opened = await app.open(document.createElement('div'), { env: { fs } as never, codec: { grammar: 'sidecars' }, onError: (e) => errors.push(e) });
+    const tag = async (id: string, name: string) => {
+      opened.model.dispatch('select', { ids: [id] });
+      opened.model.dispatch('tag-new', { name });
+      await opened.flush();
+    };
+    return { opened, errors, tag };
+  };
+
+  it('says it is conflicted, reports once and saves nothing more', async () => {
+    const { opened, errors, tag } = await start({ 'a.json': '{"tags":[]}', 'b.json': '{"tags":[]}' });
+    expect(opened.conflicted).toBe(false);
+    await fs.writeFile(join(root, 'a.json'), '{"tags":["theirs"]}');
+    await tag('a', 'mine');
+    expect(opened.conflicted).toBe(true);
+    await tag('b', 'later');
+    opened.destroy();
+    await opened.flush();
+    expect(errors.map((e) => e.name)).toEqual(['BackendConflictError']);
+    expect(await fs.readFile(join(root, 'a.json'), 'utf8')).toBe('{"tags":["theirs"]}');
+    expect(await fs.readFile(join(root, 'b.json'), 'utf8')).toBe('{"tags":[]}');
+  });
+
+  it('opens read-only, showing the data, when an item has the name of a tag', async () => {
+    const { opened, errors } = await start({ 'a.json': '{"tags":["b"],"note":"n"}', 'b.json': '{"tags":[],"note":"m"}' });
+    expect(opened.readOnly).toBe(true);
+    expect(opened.toSeed().records.length).toBeGreaterThan(0);
+    expect(errors[0]!.message).toMatch(/opened read-only/);
+    opened.destroy();
+  });
+});
