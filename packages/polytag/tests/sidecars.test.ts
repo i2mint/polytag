@@ -1,6 +1,6 @@
 /** The `sidecars` grammar: a file per item (the layouts of i2mint/polytag#7 and #8). */
 import { describe, expect, it } from 'vitest';
-import { type SpaceSnapshot, createGrammarRegistry, readText, writeText } from '../src/index.js';
+import { type SpaceSnapshot, createGrammarRegistry, readText, roundTrip, writeText } from '../src/index.js';
 
 const sidecars = createGrammarRegistry().get('sidecars')!;
 
@@ -70,5 +70,54 @@ describe('sidecars', () => {
     expect(() => sidecars.resolveParams({ path: 'meta.json' })).toThrow(/\{id\}/);
     expect(() => sidecars.resolveParams({ path: '{id}/{id}.json' })).toThrow(/exactly once/);
     expect(() => sidecars.resolveParams({ spaces: { x: 'tags' } })).toThrow(/tagsKey/);
+  });
+});
+
+describe('sidecars: the keys are safe to write to', () => {
+  const edge = (parent: string, child: string) => ({ id: `${parent}>${child}`, parent, child, kind: 'contains' });
+
+  it.each(['../{id}.json', '/etc/{id}.json', '{id}/../../x.json', 'C:/{id}.json', 'a//{id}.json', 'a\\{id}.json'])('refuses the template %s', (path) => {
+    expect(() => sidecars.resolveParams({ path })).toThrow(/path must be relative/);
+  });
+
+  it('suggests no template for unsafe or unusable paths', async () => {
+    for (const keys of [['../a/m.json', '../b/m.json'], ['/etc/a.json', '/etc/b.json'], ['{id}/a/m.json', '{id}/b/m.json']]) {
+      const read = await readText(JSON.stringify(Object.fromEntries(keys.map((k) => [k, { tags: ['r'] }]))), { format: 'json' });
+      expect(read.grammar).not.toBe('sidecars');
+    }
+  });
+
+  it('does not read two spellings of one file', async () => {
+    const files = { 'docs/a/meta.json': {}, 'docs/a//meta.json': {}, 'docs/./a/meta.json': {}, 'docs/../meta.json': {} };
+    const read = await readText(JSON.stringify(files), { format: 'json', grammar: 'sidecars', params: { path: 'docs/{id}/meta.json' } });
+    expect(read.records).toEqual(['a']);
+    expect(read.residue).toHaveLength(3);
+  });
+
+  it('does not turn a group emptied by a dropped item into a file', () => {
+    const space: SpaceSnapshot = { nodes: [{ id: '..' }, { id: '../x' }], edges: [edge('..', '../x')] };
+    expect(sidecars.serialise(space, { path: 'docs/{id}/meta.json' }).output).toEqual({});
+  });
+
+  it('keeps the round trip when a dropped item also names a group in another space', async () => {
+    const space: SpaceSnapshot = { nodes: [{ id: '..' }, { id: 'ok' }], edges: [] };
+    const sources: SpaceSnapshot = { nodes: [{ id: '..' }, { id: 'ok' }], edges: [edge('..', 'ok')] };
+    const trip = await roundTrip(space, { format: 'json', grammar: 'sidecars', params: { spaces: { sources: 'sources' } }, spaces: { sources } });
+    expect(trip.ok).toBe(true);
+    expect(JSON.parse(trip.text)).toEqual({ 'ok.json': { tags: [], sources: ['..'] } });
+  });
+
+  it('writes only files that can exist together', () => {
+    const nodes = ['a', 'a/meta.json', 'A', 'b'].map((id) => ({ id }));
+    const { output, loss } = sidecars.serialise({ nodes, edges: [] }, { path: '{id}/meta.json' });
+    expect(Object.keys(output as object)).toEqual(['a/meta.json', 'b/meta.json']);
+    expect(loss.lossless).toBe(false);
+  });
+
+  it('finds the id in the file name when only it varies, and asks when there is one file', async () => {
+    const same = await readText(JSON.stringify({ 'refs/lee.json': { tags: ['ml'] }, 'refs/kim.json': { tags: [] } }), { format: 'json' });
+    expect(same.params).toMatchObject({ path: 'refs/{id}.json' });
+    expect(sidecars.detect({ 'docs/d1/meta.json': { tags: ['x'] } }).ambiguity?.length).toBeGreaterThan(0);
+    expect(sidecars.detect({ 'package.json': { keywords: ['x'] }, 'tsconfig.json': { include: ['src'] } }).score).toBeLessThan(0.5);
   });
 });
