@@ -351,6 +351,8 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
           card.append(make('h3', { 'data-title': '' }, tri.current.label));
           const tags = make('div', { role: 'group', 'aria-label': 'File under' });
           model.groups().filter((g) => !g.smart).forEach((g, i) => tags.append(make('button', { type: 'button', 'data-triage-assign': g.id, ...(i < 9 ? { 'aria-keyshortcuts': String(i + 1) } : {}) }, i < 9 ? `${i + 1} ${g.label ?? g.id}` : (g.label ?? g.id))));
+          const assignCmd = model.commands().find((c) => c.id === 'triage-assign')!;
+          if (!assignCmd.enabled) for (const b of tags.querySelectorAll('button')) b.disabled = true;
           const skipCmd = model.commands().find((c) => c.id === 'triage-skip')!;
           const skip = make('button', { type: 'button', 'data-triage-skip': '', 'aria-keyshortcuts': 's ArrowRight' }, 'Skip (s)');
           skip.disabled = !skipCmd.enabled;
@@ -359,7 +361,7 @@ export function renderLayout<R extends object>(el: Element, model: AsyncViewMode
           const undo = make('button', { type: 'button', 'data-command': 'revert', 'aria-keyshortcuts': 'Control+Z Meta+Z' }, 'Undo');
           undo.disabled = !revertCmd.enabled;
           if (!revertCmd.enabled && revertCmd.reason) undo.title = revertCmd.reason;
-          const whys = [skipCmd.enabled ? '' : skipCmd.reason ? `Skip: ${skipCmd.reason}` : '', revertCmd.enabled ? '' : revertCmd.reason ? `Undo: ${revertCmd.reason}` : ''].filter(Boolean);
+          const whys = [assignCmd.enabled ? '' : assignCmd.reason ? `File: ${assignCmd.reason}` : '', skipCmd.enabled ? '' : skipCmd.reason ? `Skip: ${skipCmd.reason}` : '', revertCmd.enabled ? '' : revertCmd.reason ? `Undo: ${revertCmd.reason}` : ''].filter(Boolean);
           card.append(tags, skip, undo, ...(whys.length ? [make('small', { 'data-reasons': '' }, whys.join('. '))] : []), make('p', { 'data-triage-progress': '' }, `${tri.done} done, ${tri.remaining} left`));
           content.replaceChildren(card);
         }

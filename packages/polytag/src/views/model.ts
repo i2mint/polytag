@@ -329,6 +329,12 @@ export interface ViewModelOptions {
   readonly filterText?: string;
   /** The saved views of this app, by their local id (a triage view can work through one). */
   readonly savedViews?: (id: string) => SavedViewRecord | undefined;
+  /**
+   * Why nothing may be written now, or `undefined`: while it answers a reason, every command that
+   * writes is disabled with it (and `dispatch` refuses). Asked each time; call `refresh()` when the
+   * answer changes by itself.
+   */
+  readonly locked?: () => string | undefined;
 }
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
@@ -580,6 +586,11 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   };
 
   const commands = (): CommandInfo[] => {
+    const why = options.locked?.();
+    const all = unlockedCommands();
+    return why === undefined ? all : all.map((c) => (WRITES.has(c.id) ? { ...c, enabled: false, reason: why, confirm: undefined, confirmLabel: undefined } : c));
+  };
+  const unlockedCommands = (): CommandInfo[] => {
     const n = selectedAll().length;
     const shownCount = rows().length;
     const needs = (what: string): { enabled: boolean; reason?: string } => (n > 0 ? { enabled: true } : { enabled: false, reason: `select items to ${what}` });
@@ -758,7 +769,7 @@ export function createViewModel<R extends object = Record<string, unknown>>(
     const cmd = commands().find((c) => c.id === id);
     if (!cmd) return refuse(`there is no command ${JSON.stringify(id)}`);
     // an app that keeps its own history hands `revert` the inverse itself
-    if (!cmd.enabled && !(id === 'revert' && own(args, 'inverse') !== undefined)) return refuse(cmd.reason ?? `${cmd.label} is not available now`);
+    if (!cmd.enabled && !(id === 'revert' && own(args, 'inverse') !== undefined && options.locked?.() === undefined)) return refuse(cmd.reason ?? `${cmd.label} is not available now`);
     const ids = selectedAll();
     // an action that reaches items the person cannot see is asked about first (i2mint/polytag#77)
     if (cmd.confirm) {
@@ -857,6 +868,8 @@ export function createViewModel<R extends object = Record<string, unknown>>(
 
   /** The commands that write through the port, one at a time (ADR 0004 §3). */
   function* write(id: string, args: Record<string, unknown>, ctx: WriteContext): WriteSteps<CommandResult> {
+    const why = options.locked?.(); // a write that waited its turn may find the model locked meanwhile
+    if (why !== undefined) return refuse(why) as CommandResult;
     const ids = ctx.ids;
     /** Take the ids a write acted on out of the selection (what was selected meanwhile stays; a select-all made meanwhile stays one). */
     const deselect = (): void => {

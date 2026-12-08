@@ -336,12 +336,16 @@ export function renderShell<R extends object>(el: Element, model: AsyncViewModel
       const tags = make('div', { role: 'group', 'aria-label': 'Tags' });
       for (const t of model.tagging().filter((x) => !x.smart)) {
         const b = make('button', { type: 'button', 'data-tag': t.group, 'aria-pressed': t.state === 'all' ? 'true' : t.state === 'some' ? 'mixed' : 'false', 'data-delta': t.delta, title: t.delta }, t.label);
-        b.disabled = sel.count === 0;
+        const toggle = model.commands().find((c) => c.id === 'toggle-tag');
+        const off = sel.count > 0 && toggle !== undefined && !toggle.enabled;
+        b.disabled = sel.count === 0 || off;
+        if (off && toggle.reason) b.title = toggle.reason;
         tags.append(b);
       }
       parts.push(tags);
     }
     addBox.hidden = !sections.includes('memberships');
+    for (const control of addBox.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button')) control.disabled = !model.commands().some((c) => c.id === 'tag-new' && c.enabled);
     inspectorBody.replaceChildren(...parts);
     if (focusTag !== null) {
       const again = [...inspectorBody.querySelectorAll<HTMLElement>('[data-tag]')].find((n) => n.getAttribute('data-tag') === focusTag);
