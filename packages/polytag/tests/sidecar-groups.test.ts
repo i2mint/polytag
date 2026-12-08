@@ -64,4 +64,36 @@ describe('sidecars: group files', () => {
     expect(() => sidecars.resolveParams({ spaces: { groups: 'g' }, members: { path: 'groups/{id}.json' } })).toThrow(/already one of spaces/);
     expect(() => sidecars.resolveParams({ members: { path: 'groups/{id}.json', key: 'label' } })).toThrow(/field of the group/);
   });
+
+  it.each([
+    ['an id field', { id: 'g', docs: ['d1'] }],
+    ['a field named payload', { docs: ['d1'], x: 1, payload: { y: 2 } }],
+    ['a field named family', { docs: ['d1'], family: 'x' }],
+    ['a null label', { docs: ['d1'], label: null }],
+    ['an empty group with fields', { label: 'Evening', note: 'keep', docs: [] }],
+    ['an empty group with none', { docs: [] }],
+  ])('keeps %s, nested or not', async (_name, file) => {
+    for (const files of [{ 'docs/d1/meta.json': { tags: [] }, 'groups/g.json': file }, { 'docs/d1/meta.json': { tags: [] }, 'groups/a.json': { docs: ['g'] }, 'groups/g.json': file }]) {
+      const r = await readText(JSON.stringify(files), { format: 'json', grammar: 'sidecars', params });
+      const written = await writeText(r.space, { format: 'json', grammar: 'sidecars', params, spaces: r.spaces });
+      expect(written.loss.lossless).toBe(true);
+      expect(JSON.parse(written.text)).toEqual(files);
+      expect((await roundTrip(r.space, { format: 'json', grammar: 'sidecars', params, spaces: r.spaces })).ok).toBe(true);
+    }
+  });
+
+  it.each([
+    ['a group with the id of an item', { 'docs/d2/meta.json': { tags: [] }, 'groups/d2.json': { x: 1, docs: [] } }, params, /both 'd2'/],
+    ['a path under both templates', { 'groups/meta.json': { docs: [] } }, { path: '{id}/meta.json', members: { path: 'groups/{id}.json' } }, /matches both/],
+    ['a further file that nothing reads', { 'groups/g.json': { docs: [] }, 'a.json': {} }, { also: ['groups/{id}.json'] }, /no param reads/],
+  ])('warns about %s', async (_name, files, p, message) => {
+    const r = await readText(JSON.stringify(files), { format: 'json', grammar: 'sidecars', params: p });
+    expect(r.diagnostics.filter((d) => d.severity === 'warning').map((d) => d.message).join()).toMatch(message);
+  });
+
+  it('does not take another list for the tags when every tag list is empty', async () => {
+    const r = await readText(JSON.stringify({ 'a.json': { tags: [], authors: ['x'] } }), { format: 'json', grammar: 'sidecars' });
+    expect(r.params).toMatchObject({ tagsKey: 'tags' });
+    expect(r.space.edges).toEqual([]);
+  });
 });

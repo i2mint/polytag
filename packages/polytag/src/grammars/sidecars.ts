@@ -15,7 +15,8 @@
  *
  * Some layouts also keep one file per group, listing its members in order (`groups/{id}.json`:
  * `{ "title": "Morning", "members": ["d2", "d1"] }`). The `members` param reads those as a further
- * space, with the file's other fields as the group's content.
+ * space. A group file's other fields are the group's payload, **verbatim** (`id`, `payload`, `family`
+ * or a `null` label included: no record rules apply to them); a string under `labelKey` is its label.
  *
  * The keys are file paths a program may write to, so one rule (`internal/paths.ts`) holds on both
  * sides: relative, no `..`, `.` or empty segment, no backslash or NUL. A template that breaks it is
@@ -30,11 +31,11 @@ import { safePath } from '../internal/paths.js';
 import { type Diagnostic, type Detection, defineGrammar, noDetection, type ParseResult, type SerialiseContext } from '../grammar.js';
 import { type GrammarCapabilities, type Reduction, loss, reduce } from '../loss.js';
 import type { MembershipTest } from '../model/features.js';
-import { type SpaceSnapshot, compareOrder, positionalOrders } from '../model/snapshot.js';
+import { type SnapshotNode, type SpaceSnapshot, compareOrder, positionalOrders } from '../model/snapshot.js';
 import { createSpaceBuilder, locationOf, seg } from './shared/builder.js';
 import { flatRecords } from './shared/flat.js';
 import { membersMap } from './members.js';
-import { type RecordLayout, coerceString, nodeEntries, own, readNodeData } from './shared/records.js';
+import { coerceString, own } from './shared/records.js';
 import { LEXICON, inLexicon, listFields } from './shared/shape.js';
 import { tagsArray, type TagsArrayParams } from './tags.js';
 
@@ -60,6 +61,8 @@ export const sidecarsParams = z
     labelKey: z.string().min(1).default('label'),
     /** Further group spaces: space name → the field listing the record's groups there. */
     spaces: z.record(z.string(), z.string().min(1)).default({}),
+    /** Templates of further files that are not items (a store that reads several kinds says so here). */
+    also: z.array(template).default([]),
     /** One file per group, listing its members in order: read as a space of its own. */
     members: z
       .strictObject({
@@ -122,8 +125,6 @@ function unwritable(ids: readonly string[], template: string, taken: (path: stri
   return bad;
 }
 
-const layoutOf = (p: { labelKey: string; members?: { key: string } | undefined }): RecordLayout => ({ idKey: 'id', labelKey: p.labelKey, structural: [p.members!.key] });
-
 /** Is `path` one of the group files? */
 const isGroupFile = (path: string, p: SidecarsParams): boolean => p.members !== undefined && idOf(path, p.members.path) !== undefined;
 
@@ -140,9 +141,17 @@ function readGroups(files: readonly [string, unknown][], p: SidecarsParams): Par
       builder.leftover(at, value);
       continue;
     }
-    // `id` in the file is not the group's content: the path names the group.
-    const rest = Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([k]) => k !== 'id'));
-    builder.node(id, readNodeData(rest, layoutOf(p), at, builder), at);
+    const fields = Object.entries(value as Record<string, unknown>).filter(([k]) => k !== key);
+    const label = own(value as Record<string, unknown>, p.labelKey);
+    // Always a payload, even `{}`: it is what says "a group" of one with no members.
+    builder.node(
+      id,
+      {
+        ...(typeof label === 'string' ? { label } : {}),
+        payload: Object.fromEntries(fields.filter(([k]) => k !== p.labelKey || typeof label !== 'string')),
+      },
+      at,
+    );
     const edges: string[] = [];
     const seen = new Set<string>();
     list.forEach((member, i) => {
@@ -161,41 +170,61 @@ function readGroups(files: readonly [string, unknown][], p: SidecarsParams): Par
   return builder.build();
 }
 
-/** One file per group of the planned space, members in rank order. */
+/** One file per group of the planned space (the nodes {@link planGroups} gave a payload), members in rank order. */
 function writeGroups(space: SpaceSnapshot | undefined, p: SidecarsParams): [string, unknown][] {
   if (!space) return [];
   const { path, key } = p.members!;
-  const children = new Set(space.edges.map((e) => e.child));
-  const parents = new Set(space.edges.map((e) => e.parent));
   return space.nodes
-    .filter((n) => parents.has(n.id) || !children.has(n.id))
+    .filter((n) => isPlainObject(n.payload))
     .map((n) => {
       const members = space.edges.map((e, i) => ({ e, i })).filter(({ e }) => e.parent === n.id);
       members.sort((a, b) => compareOrder(a.e.order, b.e.order) || a.i - b.i);
-      return [pathOf(n.id, path), Object.fromEntries([...nodeEntries(n, layoutOf(p)), [key, members.map(({ e }) => e.child)]])];
+      const label: [string, unknown][] = n.label === undefined ? [] : [[p.labelKey, n.label]];
+      return [pathOf(n.id, path), Object.fromEntries([...label, ...Object.entries(n.payload as Record<string, unknown>), [key, members.map(({ e }) => e.child)]])];
     });
 }
 
-/** What the group files can hold of a space: ordered members and each group's own fields. */
-const GROUP_CAPS: GrammarCapabilities = { ...membersMap.capabilities, groupMeta: 'native', edgeLabel: 'no', edgeMeta: 'no' };
+/** What the group files can hold of a space's structure: ordered members. Their content is handled apart. */
+const GROUP_CAPS: GrammarCapabilities = { ...membersMap.capabilities, groupMeta: 'native', itemMeta: 'native', edgeLabel: 'no', edgeMeta: 'no' };
 
-/** Plan the group files: items that are in no group are not groups, and a group needs a file of its own. */
+/**
+ * Plan the group files. A group is a node with members, with content of its own, or in no group and
+ * not an item; each needs a file of its own, and cannot share its id with an item.
+ */
 function planGroups(space: SpaceSnapshot, p: SidecarsParams, items: ReadonlySet<string>, isMembership?: MembershipTest): Reduction {
-  const reduced = reduce(space, GROUP_CAPS, { isMembership });
+  const reduced = reduce({ nodes: space.nodes.map((n) => ({ id: n.id })), edges: space.edges }, GROUP_CAPS, { isMembership });
+  const content = new Map(space.nodes.map((n) => [n.id, n]));
   const parents = new Set(reduced.space.edges.map((e) => e.parent));
   const children = new Set(reduced.space.edges.map((e) => e.child));
-  const groups = reduced.space.nodes.filter((n) => parents.has(n.id) || (!children.has(n.id) && !items.has(n.id))).map((n) => n.id);
-  const bad = unwritable(groups, p.members!.path);
+  const hasContent = (id: string): boolean => content.get(id)?.label !== undefined || content.get(id)?.payload !== undefined || content.get(id)?.family !== undefined;
+  const groups = reduced.space.nodes.map((n) => n.id).filter((id) => parents.has(id) || (!items.has(id) && (hasContent(id) || !children.has(id))));
+  const shared = new Set(groups.filter((g) => items.has(g)));
+  const bad = new Set([...unwritable(groups, p.members!.path), ...shared]);
   const edges = reduced.space.edges.filter((e) => !bad.has(e.parent));
   const named = new Set(edges.map((e) => e.child));
   const written = new Set(groups.filter((g) => !bad.has(g)));
+  const unheld: string[] = [];
+  const asGroup = (id: string): SnapshotNode => {
+    const { label, payload, family } = content.get(id)!;
+    const fields = isPlainObject(payload) ? Object.entries(payload) : [];
+    const kept = fields.filter(([k]) => k !== p.members!.key && (k !== p.labelKey || label === undefined));
+    // A string under the label key in the payload is the label, as a read would take it.
+    const named = label ?? kept.find(([k, v]) => k === p.labelKey && typeof v === 'string')?.[1];
+    if (family !== undefined || (payload !== undefined && !isPlainObject(payload)) || fields.some(([k]) => k === p.members!.key)) unheld.push(id);
+    return {
+      id,
+      ...(typeof named === 'string' ? { label: named } : {}),
+      payload: Object.fromEntries(kept.filter(([k, v]) => k !== p.labelKey || typeof v !== 'string')),
+    };
+  };
   // A member's content is in its own file (or is a group's, in the group's).
-  const nodes = reduced.space.nodes.filter((n) => written.has(n.id) || named.has(n.id)).map((n) => (written.has(n.id) ? n : { id: n.id }));
+  const nodes = reduced.space.nodes.filter((n) => written.has(n.id) || named.has(n.id)).map((n) => (written.has(n.id) ? asGroup(n.id) : { id: n.id }));
   return {
     space: { nodes, edges },
     losses: [
       ...reduced.losses,
-      loss('identity-collision', 'drop', [...bad], `the group(s) ${[...bad].map((b) => JSON.stringify(b)).join(', ')} have no file of their own; they are not written`),
+      loss('group-meta', 'drop', unheld, `a family, a payload that is not a record or a field named '${p.members!.key}' has no place in a group file`),
+      loss('identity-collision', 'drop', [...bad], `the group(s) ${[...bad].map((b) => JSON.stringify(b)).join(', ')} have no file of their own (an item has the id, or it names no file); they are not written`),
     ],
   };
 }
@@ -263,12 +292,14 @@ export const sidecars = defineGrammar<SidecarsParams>({
     if (!entries.length || !entries.every(([path, v]) => path.endsWith('.json') && safePath(path) && isPlainObject(v))) return noDetection();
     const records = entries.map(([, v]) => v as Record<string, unknown>);
     const fields = listFields(records);
-    const tags = fields.find((f) => inLexicon(f.key, LEXICON.tags)) ?? fields[0];
+    // Only a tag-like name is suggested: any other list (authors, a group file's members) would be
+    // written to as if it held the tags. Another name is the caller's `tagsKey`.
+    const tags = fields.find((f) => inLexicon(f.key, LEXICON.tags));
     const template = inferTemplate(entries.map(([path]) => path));
     const writeId = entries.every(([path, v]) => own(v as Record<string, unknown>, 'id') === idOf(path, template));
     const suggestedParams = { path: template, ...(tags ? { tagsKey: tags.key } : {}), ...(writeId ? { writeId } : {}) };
     if (!sidecarsParams.safeParse(suggestedParams).success) return noDetection();
-    const tagLike = tags !== undefined && inLexicon(tags.key, LEXICON.tags) && tags.coverage > 0.5;
+    const tagLike = tags !== undefined && tags.coverage > 0.5;
     const ambiguity = [
       ...(entries.length === 1 ? ['one file: which part of its path is the item id (params.path)?'] : []),
       ...(tagLike ? [] : ['no tag-like list in most of the files: are these records of items?']),
@@ -297,7 +328,18 @@ export const sidecars = defineGrammar<SidecarsParams>({
       diagnostics.push({ severity: 'warning', code: 'shape', message, path: pointer, at: { pointer }, ...(id === undefined ? {} : { ids: [id] }) });
     };
     const groupFiles = Object.entries(input).filter(([path]) => isGroupFile(path, p));
-    const itemFiles = Object.entries(input).filter(([path]) => !isGroupFile(path, p));
+    const others = (path: string): boolean => !isGroupFile(path, p) && p.also.some((t) => idOf(path, t) !== undefined);
+    const itemFiles = Object.entries(input).filter(([path]) => !isGroupFile(path, p) && !others(path));
+    for (const [path, value] of Object.entries(input).filter(([path]) => others(path))) {
+      residue.push({ path: `/${seg(path)}`, value });
+      note(path, 'is a file of a further template that no param reads (set members); not read');
+    }
+    for (const [path] of groupFiles) {
+      // A plain id (no '/') under both templates could as well be an item.
+      if (idOf(path, p.path)?.includes('/') === false && idOf(path, p.members!.path)?.includes('/') === false) {
+        note(path, `matches both '${p.path}' and '${p.members!.path}': read as a group`);
+      }
+    }
     for (const [path, value] of itemFiles) {
       const id = readableId(path, p.path);
       if (id === undefined || !isPlainObject(value)) {
@@ -320,6 +362,11 @@ export const sidecars = defineGrammar<SidecarsParams>({
     // `tags-array` points into the list we made: point back at the files.
     const fromList = (path: string): string => path.replace(/^\/(\d+)(?=\/|$)/, (whole, i: string) => (matched[Number(i)] ? `/${seg(matched[Number(i)]!.path)}` : whole));
     const groups = p.members ? readGroups(groupFiles, p) : undefined;
+    const itemIds = new Set(matched.map((m) => m.record[p.idKey]));
+    for (const [path] of groupFiles) {
+      const id = readableId(path, p.members!.path);
+      if (id !== undefined && itemIds.has(id)) note(path, `a group and an item are both '${id}': the group's fields cannot be kept apart`);
+    }
     return {
       ...read,
       ...(groups ? { spaces: { ...read.spaces, [p.members!.space]: groups.space } } : {}),

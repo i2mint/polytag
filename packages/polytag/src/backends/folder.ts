@@ -187,7 +187,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
     return {
       conflicts: 'between-saves',
       replaceable: false,
-      codecParams: { path: main },
+      codecParams: { path: main, ...(also.length ? { also } : {}) },
       load: async () => {
         const next = new Map<string, { text: string; value: string }>();
         const document: [string, unknown][] = [];

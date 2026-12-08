@@ -69,6 +69,7 @@ describe('app.open over item files and group files', () => {
     await fs.mkdir(join(root, 'groups'), { recursive: true });
     await fs.writeFile(join(root, 'docs/d1/meta.json'), '{"tags":["review"]}');
     await fs.writeFile(join(root, 'groups/morning.json'), '{"docs":["d1"]}');
+    await fs.writeFile(join(root, 'groups/empty.json'), '{"id":"empty","label":"Empty","docs":[]}');
     const app = await polytag({
       data: { seed: { records: [], spaces: { tags: { nodes: [], edges: [] } } } },
       backend: { name: 'folder', options: { root, path: 'docs/{id}/meta.json', also: ['groups/{id}.json'] } },
@@ -89,5 +90,6 @@ describe('app.open over item files and group files', () => {
     expect(errors).toEqual([]);
     expect(JSON.parse(await fs.readFile(join(root, 'docs/d1/meta.json'), 'utf8'))).toEqual({ tags: ['review', 'urgent'] });
     expect(await fs.readFile(join(root, 'groups/morning.json'), 'utf8')).toBe('{"docs":["d1"]}');
+    expect(await fs.readFile(join(root, 'groups/empty.json'), 'utf8')).toBe('{"id":"empty","label":"Empty","docs":[]}');
   });
 });
