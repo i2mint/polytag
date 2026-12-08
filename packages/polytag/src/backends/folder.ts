@@ -9,7 +9,8 @@
  * each beside itself and then renamed over. It checks every file it is about to change against what it last read
  * and refuses the whole save if any moved (`between-saves`: not atomic across files, and a writer
  * racing inside one save is not seen). A file the document no longer has is **not** deleted unless
- * `removed: 'delete'`: the save is refused. A stored folder the caller could not use is never
+ * `removed: 'delete'`: the save is refused. The exception is a file this store itself created since
+ * it loaded, which may go again (an undo of "new item"). A stored folder the caller could not use is never
  * replaced (`replaceable: false`). Hidden folders, `node_modules` and symlinks are not walked, and
  * nothing is written or deleted through a symlinked folder. Ids hold no `/` unless `nested: true`.
  * The root must exist, and is the caller's: pass only a trusted one.
@@ -164,6 +165,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
 
     /** Each file as last read or written: its text (to see a change) and its value (to see ours). */
     let known = new Map<string, { text: string; value: string }>();
+    const created = new Set<string>(); // files this store made since it loaded
     let counter = 0;
 
     /** Refuse a path whose folders go through a symlink: it would write or delete somewhere else. */
@@ -212,6 +214,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
           document.push([path, value]);
         }
         known = next;
+        created.clear();
         return document.length ? Object.fromEntries(document) : undefined;
       },
       save: async (document) => {
@@ -224,8 +227,9 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
         const changed = entries.map(([path, content]) => ({ path, value: canonical(content), content })).filter(({ path, value }) => known.get(path)?.value !== value);
         const wanted = new Set(entries.map(([path]) => path));
         const gone = [...known.keys()].filter((path) => !wanted.has(path));
-        if (gone.length && removed === 'refuse') {
-          throw new BackendRefusedError(`folder backend: not saved: ${gone.length} file(s) would be removed (${gone.slice(0, 3).map((p) => JSON.stringify(p)).join(', ')}); set removed: 'delete' to allow it`);
+        const theirs = gone.filter((path) => !created.has(path));
+        if (theirs.length && removed === 'refuse') {
+          throw new BackendRefusedError(`folder backend: not saved: ${theirs.length} file(s) would be removed (${theirs.slice(0, 3).map((p) => JSON.stringify(p)).join(', ')}); set removed: 'delete' to allow it`);
         }
         // Names already both on disk are this disk's business; a new one that clashes is not.
         const folds = new Map<string, number>();
@@ -258,12 +262,15 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
             known.set(path, known.get(old)!);
             known.delete(old);
           }
+          const fresh = !known.has(path) || (old !== undefined && created.has(old));
           await write(path, text);
           known.set(path, { text, value });
+          if (fresh) created.add(path);
         }
         for (const path of gone.filter((p) => known.has(p))) {
           await fs.unlink(absolute(path));
           known.delete(path);
+          created.delete(path);
         }
       },
     };

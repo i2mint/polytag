@@ -131,6 +131,17 @@ describe('folder backend', () => {
     await expect(get(B)).rejects.toThrow(/ENOENT/);
   });
 
+  it('lets a file it created go again, and no other', async () => {
+    await put(A, '{}');
+    const careful = await open();
+    await careful.load();
+    await careful.save({ [A]: {}, [B]: { n: 1 } });
+    await careful.save({ [A]: {} }); // undo of "new item"
+    await expect(get(B)).rejects.toThrow(/ENOENT/);
+    await expect(careful.save({})).rejects.toThrow(/would be removed/);
+    expect(await get(A)).toBe('{}');
+  });
+
   it('writes nowhere but where the template says', async () => {
     const store = await open();
     await store.load();
