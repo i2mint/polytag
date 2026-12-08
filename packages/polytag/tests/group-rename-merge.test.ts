@@ -31,6 +31,18 @@ describe('rename-group', () => {
     expect(port.groups().map((g) => g.id).sort()).toEqual(['later', 'todo']);
   });
 
+  it('moves the view back on undo, and keeps edge ids apart', () => {
+    const twice = { ...SEED, spaces: { groups: { nodes: SEED.spaces.groups!.nodes, edges: [edge('todo', 'a'), { ...edge('todo', 'a'), id: 'mine' }] } } };
+    const { port, model } = make(twice);
+    model.dispatch('set-scope', { group: 'todo' });
+    model.dispatch('rename-group', { group: 'todo', name: 'next' });
+    const ids = port.toSeed().spaces.groups!.edges.map((e) => e.id);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids).toContain('mine');
+    model.dispatch('revert');
+    expect(model.state().scope).toEqual({ kind: 'group', group: 'todo' });
+  });
+
   it('changes only the label when asked', () => {
     const { port, model, members } = make();
     model.dispatch('rename-group', { group: 'todo', name: 'Soon', by: 'label' });

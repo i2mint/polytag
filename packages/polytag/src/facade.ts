@@ -37,6 +37,7 @@ import { capabilitiesOf } from './capabilities.js';
 import { collectionPortOf, type SeedPort } from './seed-port.js';
 import { type CollectionSeed, fromCollectionSeed, toCollectionSeed } from './collection-seed.js';
 import type { Diagnostic } from './grammar.js';
+import { createGrammarRegistry } from './grammars/index.js';
 import { readText, writeText, type ReadOptions } from './io.js';
 import type { LossReport } from './loss.js';
 import { featuresOf } from './model/features.js';
@@ -482,7 +483,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       const writeLayout = async (codec: OpenCodec, seed: CollectionSeed) => {
         const parts = fromCollectionSeed(seed, { primary });
         // a group made in the app with the name typed for it ("Brand New" -> brand-new) has a label that is only its id spelt out: nothing to lose
-        const plain = (n: SnapshotNode): SnapshotNode => (typeof n.label === 'string' && n.label.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') === n.id ? omitLabel(n) : n);
+        const plain = (n: SnapshotNode): SnapshotNode => (typeof n.label === 'string' && (n.label.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') === n.id || n.label.trim().toLowerCase().replace(/\s+/g, '-') === n.id) ? omitLabel(n) : n);
         const items = new Set(seed.records.map((r) => r.id)); // an item's label is its own, whatever it says
         const space: SpaceSnapshot = { nodes: parts.space.nodes.map((n) => (items.has(n.id) ? n : plain(n))), edges: parts.space.edges };
         const params = { ...(readParams ?? {}), ...codec.params, ...store.codecParams };
@@ -494,7 +495,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         if (!codec) return seed;
         const written = await writeLayout(codec, seed);
         if (!written.loss.lossless && !(await (openOptions.onLoss ?? (() => false))(written.loss))) {
-          throw new Error(`not saved: writing this layout would lose ${lost(written.loss)}; pass onLoss to agree to it`);
+          throw new Error(`not saved: writing this layout would lose ${lost(written.loss)}; undo the change to go on saving, or pass onLoss to agree to it`);
         }
         return JSON.parse(written.text) as unknown;
       };
@@ -544,6 +545,14 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         seed = collection;
         readOnly = !mayReplace;
         mounted = mountSeed(seed, el, openOptions.space, locked);
+      }
+      // a name the layout has nowhere to put would be shown and never saved: refuse it up front
+      const rename = mounted.port.renameGroup;
+      if (codec && !openOptions.onLoss && rename && (openOptions.space ?? wanted ?? 'groups') === primary && createGrammarRegistry().get(codec.grammar)?.capabilities.groupMeta === 'no') {
+        mounted.port.renameGroup = (group, name, options) =>
+          options.by === 'label'
+            ? { ok: false, succeeded: [], failed: [{ id: group, code: 'violation', message: 'this layout stores no separate name for a group: rename it by id' }] }
+            : rename(group, name, options);
       }
       let alive = true;
       let queued = false;

@@ -140,3 +140,20 @@ describe('app.open after a conflict, and over a layout it cannot write back', ()
     opened.destroy();
   });
 });
+
+describe('app.open: renaming a tag in the files', () => {
+  it('writes the new name, and refuses a separate label the layout cannot hold', async () => {
+    root = await fs.mkdtemp(join(tmpdir(), 'polytag-open-'));
+    await fs.writeFile(join(root, 'a.json'), '{"tags":["review"]}');
+    const app = await polytag({ data: { seed: { records: [], spaces: { groups: { nodes: [], edges: [] } } } }, backend: { name: 'folder', options: { root } } });
+    const errors: Error[] = [];
+    const opened = await app.open(document.createElement('div'), { env: { fs } as never, codec: { grammar: 'sidecars' }, onError: (e) => errors.push(e) });
+    expect(opened.model.dispatch('rename-group', { group: 'review', name: 'Soon', by: 'label' }).ok).toBe(false);
+    expect(opened.model.dispatch('rename-group', { group: 'review', name: 'C++' }).ok).toBe(true);
+    await opened.flush();
+    opened.destroy();
+    await opened.flush();
+    expect(errors).toEqual([]);
+    expect(JSON.parse(await fs.readFile(join(root, 'a.json'), 'utf8'))).toEqual({ tags: ['c++'] });
+  });
+});

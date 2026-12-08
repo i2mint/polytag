@@ -417,6 +417,8 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   let doneIds: string[] = [];
   /** The inverse each triage filing returned, so an undo (ours or the app's history) takes the right one off the count. */
   const triageInverses = new Map<unknown, string>();
+  /** The group ids each rename or merge moved the view between, so an undo moves it back. */
+  const scopeMoves = new Map<unknown, readonly [string, string]>();
   const listeners = new Set<() => void>();
   // one listener that throws must not stop the others, nor lose the result of the write that caused the call
   const changed = (): void =>
@@ -880,8 +882,10 @@ export function createViewModel<R extends object = Record<string, unknown>>(
   };
 
   /** The view stays in a group that changed its id. */
-  const follow = (was: string, now: string | undefined): void => {
-    if (now !== undefined && scope.kind === 'group' && scope.group === was) scope = { kind: 'group', group: now };
+  const follow = (was: string, now: string | undefined): boolean => {
+    if (now === undefined || now === was || scope.kind !== 'group' || scope.group !== was) return false;
+    scope = { kind: 'group', group: now };
+    return true;
   };
 
   /** The commands that write through the port, one at a time (ADR 0004 §3). */
@@ -1006,8 +1010,10 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         if (!name) return refuse('a group needs a name');
         if (by !== 'id' && by !== 'label') return refuse("rename by 'id' or by 'label'");
         const r = yield safe('Rename', () => port.renameGroup!(group, name, { by }));
-        follow(group, r.ok ? r.created : undefined);
-        return finish(r, 'Rename');
+        const moved = follow(group, r.ok ? r.created : undefined);
+        const out = finish(r, 'Rename');
+        if (moved && out.inverse !== undefined) scopeMoves.set(out.inverse, [group, r.created!]);
+        return out;
       }
       case 'merge-groups': {
         const from = own(args, 'from');
@@ -1015,8 +1021,10 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         if (typeof from !== 'string' || typeof into !== 'string' || !knownGroup(from) || !knownGroup(into)) return refuse('say which group to merge (from) into which (into)');
         if (from === into) return refuse('a group cannot be merged into itself');
         const r = yield safe('Merge', () => port.mergeGroups!(from, into));
-        follow(from, r.ok ? into : undefined);
-        return finish(r, 'Merge');
+        const moved = follow(from, r.ok ? into : undefined);
+        const out = finish(r, 'Merge');
+        if (moved && out.inverse !== undefined) scopeMoves.set(out.inverse, [from, into]);
+        return out;
       }
       case 'delete': {
         const r = yield safe('Delete', () => port.deleteItems(ids));
@@ -1031,6 +1039,11 @@ export function createViewModel<R extends object = Record<string, unknown>>(
         const vouched = typeof inverse === 'object' && (issued.has(inverse) || port.isInverse?.(inverse) === true);
         if (!vouched) return refuse('that is not something this view can undo');
         const out = finish(yield* revert(inverse), 'Undo');
+        const move = scopeMoves.get(inverse);
+        if (out.ok && move && follow(move[1], move[0])) {
+          scopeMoves.delete(inverse);
+          changed();
+        }
         const filed = triageInverses.get(inverse);
         if (out.ok && filed !== undefined) {
           const at = doneIds.lastIndexOf(filed);

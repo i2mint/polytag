@@ -145,6 +145,19 @@ export function collectionPortOf(seed: CollectionSeed, options: SeedPortOptions 
     const occurrence = sp().edges.filter((e) => e.parent === parent && e.child === child && e.kind === CONTAINS).length;
     sp().edges.push({ id: defaultEdgeId(parent, child, CONTAINS, occurrence), parent, child, kind: CONTAINS });
   };
+  /**
+   * `e` between other ends. An id the caller chose is kept; a default one is made again for the new
+   * ends (counting parallel edges in `seen`), so that a later edge cannot be given the same.
+   */
+  const repoint = (e: SnapshotEdge, parent: string, child: string, seen: Map<string, number>): SnapshotEdge => {
+    const parallel = sp().edges.filter((x) => x.parent === e.parent && x.child === e.child && x.kind === e.kind).length;
+    const isDefault = Array.from({ length: parallel + 1 }, (_, n) => defaultEdgeId(e.parent, e.child, e.kind, n)).includes(e.id);
+    if (!isDefault) return { ...e, parent, child };
+    const key = JSON.stringify([parent, child, e.kind]);
+    const n = seen.get(key) ?? 0;
+    seen.set(key, n + 1);
+    return { ...e, id: defaultEdgeId(parent, child, e.kind, n), parent, child };
+  };
   /** Why `id` cannot be put in `group`, or nothing. */
   const refusal = (id: string, group: string): PortFailure | undefined => {
     const i = ix();
@@ -308,7 +321,8 @@ export function collectionPortOf(seed: CollectionSeed, options: SeedPortOptions 
       if (!s.nodes.some((n) => n.id === group)) s.nodes.push({ id: group });
       s.nodes = s.nodes.map((n) => (n.id === group ? { ...n, id, label: clean } : n));
       const to = (x: string): string => (x === group ? id : x);
-      s.edges = s.edges.map((e) => (e.parent === group || e.child === group ? { ...e, id: defaultEdgeId(to(e.parent), to(e.child), e.kind, 0), parent: to(e.parent), child: to(e.child) } : e));
+      const seen = new Map<string, number>();
+      s.edges = s.edges.map((e) => (e.parent === group || e.child === group ? repoint(e, to(e.parent), to(e.child), seen) : e));
       touched();
       return result(before, [group], [], id);
     },
@@ -330,7 +344,7 @@ export function collectionPortOf(seed: CollectionSeed, options: SeedPortOptions 
         const { order: _order, ...rest } = e;
         const parent = e.parent === from ? into : e.parent;
         const child = e.child === from ? into : e.child;
-        const moved = { ...rest, parent, child, id: defaultEdgeId(parent, child, e.kind, 0) };
+        const moved = repoint(rest as SnapshotEdge, parent, child, new Map());
         if (!have.has(key(moved))) {
           have.add(key(moved));
           kept.push(moved);
