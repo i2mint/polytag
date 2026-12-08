@@ -41,9 +41,40 @@ describe('folder backend', () => {
     expect(await (await open()).load()).toEqual({ [A]: { tags: ['x'] } });
   });
 
-  it('has nothing to load in an empty or absent folder', async () => {
+  it('has nothing to load in an empty folder, and says so when the folder is not there', async () => {
     expect(await (await open()).load()).toBeUndefined();
-    expect(await (await open({ root: join(root, 'nowhere') })).load()).toBeUndefined();
+    await expect((await open({ root: join(root, 'nowhere') })).load()).rejects.toThrow(/no folder at/);
+  });
+
+  it('keeps ids free of / unless nested', async () => {
+    await put('a.json', '{}');
+    await put('src/deep/thing.json', '{}');
+    expect(Object.keys((await (await open({ path: '{id}.json' })).load()) as object)).toEqual(['a.json']);
+    expect(Object.keys((await (await open({ path: '{id}.json', nested: true })).load()) as object)).toEqual(['a.json', 'src/deep/thing.json']);
+  });
+
+  it('writes and deletes nothing through a symlinked folder', async () => {
+    const outside = await fs.mkdtemp(join(tmpdir(), 'polytag-outside-'));
+    await put(A, '{}');
+    await fs.symlink(outside, join(root, 'docs/link'));
+    const store = await open();
+    await store.load();
+    await expect(store.save({ [A]: { n: 1 }, 'docs/link/meta.json': {} })).rejects.toThrow(/symlinked folder/);
+    expect(await fs.readdir(outside)).toEqual([]);
+    expect(await get(A)).toBe('{}'); // refused before any write
+    await fs.rm(outside, { recursive: true, force: true });
+  });
+
+  it('does not rewrite a file for the order of its keys, nor change an integer it cannot hold', async () => {
+    await put(A, '{"b":1,"a":{"d":2,"c":3}}');
+    const store = await open();
+    await store.load();
+    await store.save({ [A]: { a: { c: 3, d: 2 }, b: 1 } });
+    expect(await get(A)).toBe('{"b":1,"a":{"d":2,"c":3}}');
+    await put(B, '{"inode":12345678901234567890}');
+    await expect((await open()).load()).rejects.toThrow(/too large/);
+    await put(B, '{"s":"12345678901234567890","f":1.2345678901234567}');
+    await expect((await open()).load()).resolves.toBeDefined();
   });
 
   it('writes only what changed, creating folders, and leaves no temporary file', async () => {

@@ -74,10 +74,12 @@ export interface DocumentStore {
    */
   readonly conflicts?: 'atomic' | 'between-saves';
   /**
-   * What the store knows about its document's layout, as defaults for the params of the codec that
-   * reads it (the `folder` backend's file template). Params the caller gives win.
+   * What the store knows about its document's layout, as params of the codec that reads it (the
+   * `folder` backend's file template). The store's own layout wins over the caller's params.
    */
   readonly codecParams?: Readonly<Record<string, unknown>>;
+  /** `false`: a stored document the caller cannot use is never saved over (many files, not one document). */
+  readonly replaceable?: boolean;
 }
 
 export type Runtime = 'browser' | 'node' | 'any';

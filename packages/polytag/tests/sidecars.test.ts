@@ -121,3 +121,13 @@ describe('sidecars: the keys are safe to write to', () => {
     expect(sidecars.detect({ 'package.json': { keywords: ['x'] }, 'tsconfig.json': { include: ['src'] } }).score).toBeLessThan(0.5);
   });
 });
+
+describe('sidecars: ids in some files only', () => {
+  it('warns, since writing would remove them', async () => {
+    const files = { 'a.json': { id: 'a', tags: [] }, 'b.json': { tags: [] } };
+    const read = await readText(JSON.stringify(files), { format: 'json', grammar: 'sidecars' });
+    expect(read.diagnostics.map((d) => d.severity)).toEqual(['warning']);
+    const kept = await readText(JSON.stringify(files), { format: 'json', grammar: 'sidecars', params: { writeId: true } });
+    expect(kept.diagnostics).toEqual([]);
+  });
+});

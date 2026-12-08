@@ -179,6 +179,10 @@ export const sidecars = defineGrammar<SidecarsParams>({
       if (inside !== undefined && String(inside) !== id) note(path, `its '${p.idKey}' (${String(inside)}) differs from the path's id; the path's is used`, id);
       matched.push({ path, record: Object.fromEntries([[p.idKey, id], ...Object.entries(value).filter(([k]) => k !== p.idKey)]) });
     }
+    const carrying = Object.entries(input).filter(([path, v]) => readableId(path, p.path) !== undefined && isPlainObject(v) && own(v, p.idKey) !== undefined);
+    if (!p.writeId && carrying.length && carrying.length < matched.length) {
+      note(carrying[0]![0], `only some files carry '${p.idKey}': writing would remove it from them (set writeId to add it to all)`);
+    }
     const read = tagsArray.parse(
       matched.map((m) => m.record),
       tagParams(p),

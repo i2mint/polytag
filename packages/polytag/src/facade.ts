@@ -450,6 +450,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       const maxRecords = openOptions.maxRecords ?? 20_000;
       let seed = collection;
       let readOnly = false;
+      const mayReplace = openOptions.onInvalidStored === 'replace' && store.replaceable !== false;
       let stored: unknown;
       const codec = openOptions.codec;
       const primary = codec?.primary ?? wanted ?? 'groups'; // by default the space being viewed is the layout's own
@@ -460,7 +461,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
           checkSeed(doc);
           return doc;
         }
-        const given = { ...store.codecParams, ...codec.params };
+        const given = { ...codec.params, ...store.codecParams };
         const read = await readText(JSON.stringify(doc), { format: 'json', grammar: codec.grammar, ...(Object.keys(given).length ? { params: given } : {}) });
         if (!read.ok) throw new Error(read.diagnostics.filter((d) => d.severity === 'error').map((d) => d.message).join('; ') || 'it does not read');
         // a read that had to guess (a repeated id, a coerced value) would be saved as the guess: not without a person looking at the file
@@ -475,8 +476,9 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         const parts = fromCollectionSeed(seed, { primary });
         // a group made in the app with the name typed for it ("Brand New" -> brand-new) has a label that is only its id spelt out: nothing to lose
         const plain = (n: SnapshotNode): SnapshotNode => (typeof n.label === 'string' && n.label.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') === n.id ? omitLabel(n) : n);
-        const space: SpaceSnapshot = { nodes: parts.space.nodes.map(plain), edges: parts.space.edges };
-        const params = { ...(readParams ?? {}), ...store.codecParams, ...codec.params };
+        const items = new Set(seed.records.map((r) => r.id)); // an item's label is its own, whatever it says
+        const space: SpaceSnapshot = { nodes: parts.space.nodes.map((n) => (items.has(n.id) ? n : plain(n))), edges: parts.space.edges };
+        const params = { ...(readParams ?? {}), ...codec.params, ...store.codecParams };
         const written = await writeText(space, { format: 'json', grammar: codec.grammar, ...(Object.keys(params).length ? { params } : {}), spaces: parts.spaces });
         if (!written.loss.lossless && !(await (openOptions.onLoss ?? (() => false))(written.loss))) {
           throw new Error(`not saved: writing this layout would lose ${written.loss.losses.filter((l) => l.severity !== 'encode').map((l) => `${l.count} (${l.kind})`).join(', ')}; pass onLoss to agree to it`);
@@ -488,7 +490,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       } catch (error) {
         // a document that cannot even be read is not overwritten either
         report(error);
-        readOnly = openOptions.onInvalidStored !== 'replace';
+        readOnly = !mayReplace;
       }
       if (stored !== undefined) {
         let problem: string | undefined;
@@ -502,7 +504,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         }
         if (problem || !decoded) {
           report(new Error(`the stored document is not a collection this view can use (${problem})`));
-          readOnly = openOptions.onInvalidStored !== 'replace';
+          readOnly = !mayReplace;
         } else seed = decoded;
       }
       let mounted: MountedApp;
@@ -512,7 +514,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         if (seed === collection) throw error;
         report(error);
         seed = collection;
-        readOnly = openOptions.onInvalidStored !== 'replace';
+        readOnly = !mayReplace;
         mounted = mountSeed(seed, el, openOptions.space);
       }
       let alive = true;
