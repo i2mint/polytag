@@ -130,15 +130,15 @@ describe('app.open after a conflict, and over a layout it cannot write back', ()
     expect(await fs.readFile(join(root, 'b.json'), 'utf8')).toBe('{"tags":[]}');
   });
 
-  it('stops taking edits after a delete the folder refuses', async () => {
+  it('turns a delete down up front when the folder removes nothing', async () => {
     const { opened, errors, tag } = await start({ 'a.json': '{"tags":[]}', 'b.json': '{"tags":[]}' });
     opened.model.dispatch('select', { ids: ['a'] });
-    opened.model.dispatch('delete', {});
-    await opened.flush();
-    expect(errors.map((e) => e.name)).toEqual(['BackendRefusedError']);
-    expect(opened.conflicted).toBe(true);
+    expect(opened.model.dispatch('delete', {}).ok).toBe(false);
+    expect(opened.toSeed().records.map((r) => r.id)).toContain('a');
     await tag('b', 'later');
-    expect(opened.toSeed().spaces.groups!.nodes.map((n) => n.id)).not.toContain('later'); // not taken
+    expect(errors).toEqual([]);
+    expect(opened.conflicted).toBe(false);
+    expect(await fs.readFile(join(root, 'b.json'), 'utf8')).toContain('later');
     opened.destroy();
   });
 

@@ -27,7 +27,7 @@
 
 import { z } from 'zod';
 import { isPlainObject } from '../formats/index.js';
-import { safePath } from '../internal/paths.js';
+import { safePath, foldPath } from '../internal/paths.js';
 import { type Diagnostic, type Detection, defineGrammar, noDetection, type ParseResult, type SerialiseContext } from '../grammar.js';
 import { type GrammarCapabilities, type Reduction, loss, reduce } from '../loss.js';
 import type { MembershipTest } from '../model/features.js';
@@ -105,12 +105,6 @@ const readableId = (path: string, template: string): string | undefined => {
   const id = idOf(path, template);
   return id !== undefined && safePath(path) && safePath(id) ? id : undefined;
 };
-
-/**
- * What two paths share when a disk may hold only one of them: letter case (macOS,
- * Windows) and Unicode composition (macOS).
- */
-export const foldPath = (path: string): string => path.normalize('NFC').toLowerCase().replace(/\u03c2/g, '\u03c3');
 
 /** The ids whose files cannot be written: an unsafe path, or one that clashes with an earlier file. */
 function unwritable(ids: readonly string[], template: string, taken: (path: string) => boolean = () => false): Set<string> {

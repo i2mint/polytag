@@ -555,6 +555,16 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
             ? { ok: false, succeeded: [], failed: [{ id: group, code: 'violation', message: 'this layout stores no separate name for a group: rename it by id' }] }
             : rename(group, name, options);
       }
+      // a delete the store will not do would be shown and never saved: refuse it up front
+      if (store.refusesRemovals) {
+        const kept = (ids: readonly string[], what: string) => ({ ok: false, succeeded: [], failed: ids.map((id) => ({ id, code: 'violation', message: `${what} would remove a file, which this folder is opened not to do (removed: 'refuse')` })) });
+        if (mounted.port.deleteItems) mounted.port.deleteItems = (ids) => kept(ids, 'deleting');
+        if (codec?.params?.['members'] !== undefined) {
+          if (mounted.port.mergeGroups) mounted.port.mergeGroups = (from) => kept([from], 'merging');
+          const renameTo = mounted.port.renameGroup;
+          if (renameTo) mounted.port.renameGroup = (group, name, options) => (options.by === 'label' ? renameTo(group, name, options) : kept([group], 'renaming by id'));
+        }
+      }
       let alive = true;
       let queued = false;
       let chain: Promise<void> = Promise.resolve();

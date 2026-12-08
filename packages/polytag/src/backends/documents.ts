@@ -35,6 +35,7 @@ export interface FetchReply {
  * document now holds. The facade stops taking edits, as after a conflict.
  */
 export class BackendRefusedError extends Error {
+  readonly code = 'refused';
   constructor(message: string) {
     super(message);
     this.name = 'BackendRefusedError';
@@ -91,6 +92,8 @@ export interface DocumentStore {
   readonly codecParams?: Readonly<Record<string, unknown>>;
   /** `false`: a stored document the caller cannot use is never saved over (many files, not one document). */
   readonly replaceable?: boolean;
+  /** `true`: a save that would remove something stored is refused, so the view does not offer to. */
+  readonly refusesRemovals?: boolean;
 }
 
 export type Runtime = 'browser' | 'node' | 'any';
