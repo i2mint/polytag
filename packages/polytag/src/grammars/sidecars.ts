@@ -106,6 +106,12 @@ const readableId = (path: string, template: string): string | undefined => {
   return id !== undefined && safePath(path) && safePath(id) ? id : undefined;
 };
 
+/**
+ * What two paths share when a disk may hold only one of them: letter case (macOS,
+ * Windows) and Unicode composition (macOS).
+ */
+export const foldPath = (path: string): string => path.normalize('NFC').toLowerCase().replace(/\u03c2/g, '\u03c3');
+
 /** The ids whose files cannot be written: an unsafe path, or one that clashes with an earlier file. */
 function unwritable(ids: readonly string[], template: string, taken: (path: string) => boolean = () => false): Set<string> {
   const bad = new Set<string>();
@@ -113,7 +119,7 @@ function unwritable(ids: readonly string[], template: string, taken: (path: stri
   const folders = new Set<string>();
   for (const id of ids) {
     const path = pathOf(id, template);
-    const key = path.toLowerCase(); // a case-insensitive disk holds one of `A` and `a`
+    const key = foldPath(path); // a case-insensitive disk holds one of `A` and `a`
     const parents = key.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/'));
     if (!safePath(id) || !safePath(path) || taken(path) || files.has(key) || folders.has(key) || parents.some((f) => files.has(f))) {
       bad.add(id);

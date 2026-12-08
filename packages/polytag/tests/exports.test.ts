@@ -34,7 +34,7 @@ const EXPECTED: Record<string, string[]> = {
   ],
   './tagged': ['mountTagged', 'tagged', 'taggedPort'],
   './vanilla': ['groupsNavigator'],
-  './backends': ['BackendConflictError', 'createBackend', 'createBackendCatalog', 'defaultBackends', 'defaultContentBackends', 'listBackends'],
+  './backends': ['BackendConflictError', 'BackendRefusedError', 'createBackend', 'createBackendCatalog', 'defaultBackends', 'defaultContentBackends', 'listBackends'],
   './providers': ['contentFromProviderDescriptor', 'documentStoreOver', 'fromProviderDescriptor', 'optionFieldsOf'],
   './views': [
     'DEFAULT_INTERACTION', 'DEFAULT_VIEWS', 'FamilyRefSchema', 'FieldsConfigSchema', 'GAP_MESSAGES',

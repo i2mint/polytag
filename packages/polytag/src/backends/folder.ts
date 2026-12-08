@@ -19,7 +19,8 @@
 
 import { z } from 'zod';
 import { safePath } from '../internal/paths.js';
-import { BackendConflictError, type BackendDescriptor, type FsLike } from './documents.js';
+import { foldPath } from '../grammars/sidecars.js';
+import { BackendConflictError, BackendRefusedError, type BackendDescriptor, type FsLike } from './documents.js';
 
 /** An entry of a directory listing (`fs.Dirent`). */
 export interface DirEntryLike {
@@ -64,9 +65,15 @@ const why = (error: unknown): string => (error instanceof Error ? error.message 
 const canonical = (value: unknown): string =>
   JSON.stringify(value, (_key, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
 
-/** An integer JavaScript cannot hold exactly would come back changed from a rewrite. */
+/** A number JavaScript cannot hold would come back changed from a rewrite. */
 const inexact = (text: string): string | undefined =>
-  (text.replace(/"(?:[^"\\]|\\.)*"/g, '""').match(/(?<![\d.eE+-])-?\d{16,}(?![\d.eE])/g) ?? []).find((n) => !Number.isSafeInteger(Number(n)));
+  (text.replace(/"(?:[^"\\]|\\.)*"/g, '""').match(/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g) ?? []).find((token) => {
+    const value = Number(token);
+    if (!Number.isFinite(value)) return true; // written back as null
+    if (!/[.eE]/.test(token)) return !Number.isSafeInteger(value);
+    const digits = token.split(/[eE]/)[0]!.replace(/[-.]/g, '').replace(/^0+|0+$/g, '');
+    return digits.length > 17 || (value === 0 && digits !== ''); // more than a double keeps, or too small
+  });
 
 export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
   name: 'folder',
@@ -142,7 +149,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
     };
     const parse = (path: string, text: string): unknown => {
       const number = inexact(text);
-      if (number) throw new Error(`folder backend: ${JSON.stringify(path)} holds ${number}, an integer too large to be written back exactly`);
+      if (number) throw new Error(`folder backend: ${JSON.stringify(path)} holds ${number}, a number too large or too precise to be written back exactly`);
       try {
         return JSON.parse(text) as unknown;
       } catch {
@@ -171,15 +178,22 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
       }
     };
 
-    const write = async (path: string, text: string): Promise<void> => {
+    /** `replacing` is the same file under its old spelling, removed before the new name lands. */
+    const write = async (path: string, text: string, replacing?: string): Promise<void> => {
       const target = absolute(path);
       const temp = `${target}.${Math.random().toString(36).slice(2, 10)}-${++counter}.tmp`;
+      let unlinked = false;
       try {
         await fs.mkdir(target.slice(0, target.lastIndexOf('/')) || '/', { recursive: true });
         await fs.writeFile(temp, text, 'utf8');
+        if (replacing !== undefined) {
+          await fs.unlink(absolute(replacing));
+          unlinked = true;
+        }
         await fs.rename(temp, target);
       } catch (error) {
-        await fs.unlink(temp).catch(() => {}); // best effort: no stray temp file
+        // best effort: no stray temp file, unless it is now the only copy
+        if (!unlinked) await fs.unlink(temp).catch(() => {});
         throw new Error(`folder backend: cannot write ${JSON.stringify(path)}: ${why(error)}`);
       }
     };
@@ -212,21 +226,35 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
         const wanted = new Set(entries.map(([path]) => path));
         const gone = [...known.keys()].filter((path) => !wanted.has(path));
         if (gone.length && removed === 'refuse') {
-          throw new Error(`folder backend: not saved: ${gone.length} file(s) would be removed (${gone.slice(0, 3).map((p) => JSON.stringify(p)).join(', ')}); set removed: 'delete' to allow it`);
+          throw new BackendRefusedError(`folder backend: not saved: ${gone.length} file(s) would be removed (${gone.slice(0, 3).map((p) => JSON.stringify(p)).join(', ')}); set removed: 'delete' to allow it`);
+        }
+        if (new Set(entries.map(([path]) => foldPath(path))).size !== entries.length) {
+          throw new BackendRefusedError('folder backend: not saved: two files differ only in letter case or accents, which one disk cannot hold');
+        }
+        // A new name that differs only so from a removed one may be the same file on this disk.
+        const goneByFold = new Map(gone.map((path) => [foldPath(path), path]));
+        const respelled = new Map<string, string>();
+        for (const { path } of changed) {
+          const old = known.has(path) ? undefined : goneByFold.get(foldPath(path));
+          if (old !== undefined) respelled.set(path, old);
         }
         // Check everything first, so a refusal leaves every file as it was.
         for (const path of [...changed.map((c) => c.path), ...gone]) {
           await inside(path);
-          if ((await read(path)) !== (known.get(path)?.text ?? null)) {
+          const found = await read(path);
+          const twin = respelled.get(path);
+          if (found !== (known.get(path)?.text ?? null) && !(twin !== undefined && found === known.get(twin)!.text)) {
             throw new BackendConflictError(`the file ${JSON.stringify(path)} changed elsewhere since it was read: load it again before saving`);
           }
         }
         for (const { path, value, content } of changed) {
           const text = `${JSON.stringify(content, null, 2)}\n`;
-          await write(path, text);
+          const old = respelled.get(path);
+          await write(path, text, old);
           known.set(path, { text, value });
+          if (old !== undefined) known.delete(old);
         }
-        for (const path of gone) {
+        for (const path of gone.filter((p) => known.has(p))) {
           await fs.unlink(absolute(path));
           known.delete(path);
         }

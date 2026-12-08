@@ -30,6 +30,17 @@ export interface FetchReply {
   readonly headers?: { get(name: string): string | null };
 }
 
+/**
+ * A save the store will refuse again however often it is tried, because of what the
+ * document now holds. The facade stops taking edits, as after a conflict.
+ */
+export class BackendRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BackendRefusedError';
+  }
+}
+
 /** Someone else changed the document since it was read: load it again before saving. */
 export class BackendConflictError extends Error {
   readonly code = 'conflict';
