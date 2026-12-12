@@ -161,10 +161,21 @@ function fsSegment(name: string): string {
   return out.length <= MAX_SEGMENT ? out : `${out.slice(0, 120).replace(/%[0-9A-F]?$/, '')}~${shortHash(name)}`;
 }
 
+/** The SHA-256 of some bytes, in hex (Web Crypto: in Node 19+ and every browser, no import). */
+async function digestOf(data: Uint8Array): Promise<string> {
+  const sum = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', data as unknown as ArrayBuffer));
+  return Array.from(sum, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 const fsContentOptions = z.strictObject({
   root: z.string().min(1).max(4096).refine((p) => !p.includes('\0'), 'root must not contain a NUL character'),
   /** Answer `getUrl` with a `file:` URL (the root must be absolute). Default: `null`, the caller's choice. */
   fileUrls: z.boolean().optional(),
+  /**
+   * `headContent` reads the file and checks it against the digest its sidecar names, so a sidecar
+   * never speaks for another write's bytes (default `true`). `false` trusts the size alone: no read.
+   */
+  verifyContent: z.boolean().optional(),
 });
 
 const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
@@ -174,6 +185,7 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
   fields: [
     { name: 'root', label: 'Folder', type: 'string', required: true },
     { name: 'fileUrls', label: 'Give file: URLs (the folder must be absolute)', type: 'boolean', required: false },
+    { name: 'verifyContent', label: 'Check files against their recorded digest (reads each file; default on)', type: 'boolean', required: false },
   ],
   supports: (env) => isBytesFs(env.fs),
   parse: (o) => {
@@ -181,7 +193,7 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
     if (!r.success) throw new Error(`fs: ${r.error.issues.map((i) => `${i.path.join('.') || '(options)'}: ${i.message}`).join('; ')}`);
     return r.data;
   },
-  create: async ({ root, fileUrls }, env) => {
+  create: async ({ root, fileUrls, verifyContent = true }, env) => {
     const fs = env.fs;
     if (!isBytesFs(fs)) throw new Error('the fs content backend is not available here (no file system with mkdir, link, unlink and stat)');
     const base = root.replace(/[\\/]+$/, '');
@@ -232,12 +244,28 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
       }
       let sidecar: Partial<ContentRef> = {};
       try {
-        sidecar = JSON.parse(new TextDecoder().decode(await fs.readFile(metaOf(id, field)))) as Partial<ContentRef>;
+        const parsed: unknown = JSON.parse(new TextDecoder().decode(await fs.readFile(metaOf(id, field))));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) sidecar = parsed as Partial<ContentRef>;
       } catch {
         // no sidecar (a write that stopped between the two files): what the file itself says
       }
-      // a sidecar of an older write (a crash between the two files) must not speak for these bytes: it counts only when it knows this size
-      const mine = sidecar.size === size ? sidecar : {};
+      // a sidecar of another write (a crash between the two files, or two writers crossing) must not speak
+      // for these bytes: it counts only when it knows this size and, when it names a digest, these bytes.
+      // A sidecar from before digests has the size only.
+      let mine: Partial<ContentRef> = sidecar.size === size ? sidecar : {};
+      if (mine === sidecar && 'digest' in sidecar) {
+        const digest = (sidecar as { digest?: unknown }).digest;
+        if (typeof digest !== 'string') mine = {}; // a digest that is not a string cannot match anything
+        else if (verifyContent) {
+          try {
+            if ((await digestOf(await fs.readFile(fileOf(id, field)))) !== digest) mine = {};
+          } catch (error) {
+            if (enoent(error)) return null;
+            // a file too large to read whole (Node: ERR_FS_FILE_TOO_LARGE) keeps the size-only check
+            if ((error as { code?: string } | null)?.code !== 'ERR_FS_FILE_TOO_LARGE') throw error;
+          }
+        }
+      }
       return { _tag: 'ContentRef', itemId: id, field, ...(mine.mimeType ? { mimeType: mine.mimeType } : {}), size, ...(mine.hash ? { hash: mine.hash } : {}) };
     };
     /** After losing an `ifAbsent` race: the winner's sidecar follows its content, so give it a moment. */
@@ -259,9 +287,10 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
         const data = await bytesOf(content);
         await fs.mkdir(`${dirOf(id)}/.meta`, { recursive: true });
         const mimeType = init.mimeType ?? (typeof Blob !== 'undefined' && content instanceof Blob && content.type ? content.type : typeof content === 'string' ? 'text/plain' : undefined);
+        const digest = await digestOf(data); // before the first write: a failure leaves nothing half done
         const wrote = await putFile(fileOf(id, field), data, init.ifAbsent === true);
         if (!wrote) return settledHead(id, field); // there already: what is stored stays
-        await putFile(metaOf(id, field), JSON.stringify({ size: data.byteLength, ...(mimeType ? { mimeType } : {}), ...(init.hash ? { hash: init.hash } : {}) }), false);
+        await putFile(metaOf(id, field), JSON.stringify({ size: data.byteLength, digest, ...(mimeType ? { mimeType } : {}), ...(init.hash ? { hash: init.hash } : {}) }), false);
         return { _tag: 'ContentRef', itemId: id, field, ...(mimeType ? { mimeType } : {}), size: data.byteLength, ...(init.hash ? { hash: init.hash } : {}) };
       },
       async getContent(id, field) {
