@@ -174,13 +174,12 @@ describe('the fs content backend', () => {
   });
 
   it('two same-size writers crossing leave a sidecar that matches the bytes or none', async () => {
-    const { store } = await open();
-    for (let round = 0; round < 20; round++) {
-      await Promise.all(['aaa', 'bbb'].map((text, i) => store.setContent('d', 'f', text, { mimeType: `m/${i}`, hash: text })));
-      const ref = (await store.headContent!('d', 'f'))!;
-      const text = await textOf(await store.getContent('d', 'f'));
-      expect(ref.hash === undefined || ref.hash === text).toBe(true);
-    }
+    const { root, store } = await open();
+    await store.setContent('d', 'f', 'aaa', { mimeType: 'm/a', hash: 'A' });
+    const sidecarA = await fsp.readFile(join(root, 'd', '.meta', 'f.json'));
+    await store.setContent('d', 'f', 'bbb', { mimeType: 'm/b', hash: 'B' });
+    await fsp.writeFile(join(root, 'd', '.meta', 'f.json'), sidecarA); // A's sidecar lands last: A's metadata, B's bytes
+    expect(await store.headContent!('d', 'f')).toEqual({ _tag: 'ContentRef', itemId: 'd', field: 'f', size: 3 });
   });
 
   it('a sidecar from before digests keeps the size-only check', async () => {
