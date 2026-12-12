@@ -166,6 +166,37 @@ describe('the fs content backend', () => {
     expect(await store.headContent!('d', 'f')).toEqual({ _tag: 'ContentRef', itemId: 'd', field: 'f', size: 3 });
   });
 
+  it('a sidecar left by a same-size write does not speak for new bytes', async () => {
+    const { root, store } = await open();
+    await store.setContent('d', 'f', 'old', { mimeType: 'image/png', hash: 'H-old' });
+    await fsp.writeFile(join(root, 'd', 'f'), 'new'); // a crash after the content moved, before the sidecar; same size
+    expect(await store.headContent!('d', 'f')).toEqual({ _tag: 'ContentRef', itemId: 'd', field: 'f', size: 3 });
+  });
+
+  it('two same-size writers crossing leave a sidecar that matches the bytes or none', async () => {
+    const { store } = await open();
+    for (let round = 0; round < 20; round++) {
+      await Promise.all(['aaa', 'bbb'].map((text, i) => store.setContent('d', 'f', text, { mimeType: `m/${i}`, hash: text })));
+      const ref = (await store.headContent!('d', 'f'))!;
+      const text = await textOf(await store.getContent('d', 'f'));
+      expect(ref.hash === undefined || ref.hash === text).toBe(true);
+    }
+  });
+
+  it('a sidecar from before digests keeps the size-only check', async () => {
+    const { root, store } = await open();
+    await store.setContent('d', 'f', 'abc', { mimeType: 'text/x', hash: 'h' });
+    await fsp.writeFile(join(root, 'd', '.meta', 'f.json'), JSON.stringify({ size: 3, mimeType: 'text/x', hash: 'h' }));
+    expect(await store.headContent!('d', 'f')).toMatchObject({ mimeType: 'text/x', hash: 'h' });
+  });
+
+  it('verifyContent: false trusts the size alone', async () => {
+    const { root, store } = await open({ verifyContent: false });
+    await store.setContent('d', 'f', 'old', { hash: 'H-old' });
+    await fsp.writeFile(join(root, 'd', 'f'), 'new');
+    expect((await store.headContent!('d', 'f'))!.hash).toBe('H-old');
+  });
+
   it('parallel ifAbsent writers all get the winner\'s reference, mime type included', async () => {
     const { store } = await open();
     const refs = await Promise.all([1, 2, 3, 4].map((n) => store.setContent('d', 'f', `v${n}`.repeat(n), { mimeType: `m/${n}`, ifAbsent: true })));
