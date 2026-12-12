@@ -14,12 +14,13 @@ import { polytag } from '../src/index.js';
 
 let root: string;
 afterEach(async () => {
-  await fs.rm(root, { recursive: true, force: true });
+  if (root) await fs.rm(root, { recursive: true, force: true });
+  root = '';
 });
 
 const PDF = '%PDF-1.4 not a real pdf'; // the bytes are never read: a sidecar sits beside each file
 const REFERENCES = {
-  smith2019: { title: 'On X', authors: ['Smith'], year: 2019, url: 'https://example.org/x', status: 'ok', topics: ['ml', 'nlp'], sources: ['reports/a'] },
+  smith2019: { title: 'On X', authors: ['Smith'], year: 2019, url: 'https://example.org/x', status: 'ok', topics: ['ml', 'nlp'], sources: ['reports/c'] },
   lee2021: { title: 'On Y', authors: ['Lee'], year: 2021, url: 'https://example.org/y', status: 'missed', topics: ['ml'], sources: ['reports/a', 'reports/b'] },
 };
 
@@ -56,6 +57,14 @@ describe('citeget (#8) on files: one pool, PDFs with their metadata beside them'
     const seed = opened.toSeed();
     expect(seed.records.map((r) => r.id).sort()).toEqual(['lee2021', 'smith2019']);
     expect(Object.keys(seed.spaces).sort()).toEqual(['sources', 'topics']);
+    // topics and sources are two separate spaces: each holds only its own memberships
+    const topicEdges = (seed.spaces.topics?.edges ?? []).map((e) => [e.parent, e.child]).sort();
+    expect(topicEdges).toEqual([['ml', 'lee2021'], ['ml', 'smith2019'], ['nlp', 'smith2019']]);
+    expect((seed.spaces.topics?.nodes ?? []).some((n) => String(n.id).startsWith('reports/'))).toBe(false);
+    // the record keeps what the sidecar says besides its memberships
+    const lee = seed.records.find((r) => r.id === 'lee2021') as { payload?: unknown } | undefined;
+    const { title, authors, year, url, status } = REFERENCES.lee2021;
+    expect(lee).toMatchObject({ payload: { title, authors, year, url, status } });
     // a reference cited by two reports is one record with two source memberships
     const sources = (seed.spaces.sources?.edges ?? []).filter((e) => e.child === 'lee2021').map((e) => e.parent).sort();
     expect(sources).toEqual(['reports/a', 'reports/b']);
@@ -71,11 +80,11 @@ describe('citeget (#8) on files: one pool, PDFs with their metadata beside them'
     await opened.flush();
     opened.destroy();
     await opened.flush();
-    expect(errors).toEqual([]);
+    expect(errors).toEqual([]); // after the final flush
     for (const [id, meta] of Object.entries(REFERENCES)) {
       const sidecar = JSON.parse(await fs.readFile(join(root, `references/${id}.json`), 'utf8'));
-      expect(sidecar.topics).toEqual(expect.arrayContaining([...meta.topics, 'to-read']));
-      expect(sidecar).toMatchObject({ title: meta.title, authors: meta.authors, year: meta.year, url: meta.url, status: meta.status, sources: meta.sources });
+      // the whole sidecar: the new topic, and nothing else changed or added
+      expect({ ...sidecar, topics: [...sidecar.topics].sort() }).toEqual({ ...meta, topics: [...meta.topics, 'to-read'].sort() });
       expect(await fs.readFile(join(root, `references/${id}.pdf`), 'utf8')).toBe(PDF);
     }
     expect((await fs.readdir(join(root, 'references'))).sort()).toEqual(['lee2021.json', 'lee2021.pdf', 'smith2019.json', 'smith2019.pdf']);
