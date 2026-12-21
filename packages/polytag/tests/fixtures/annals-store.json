@@ -1,0 +1,174 @@
+{
+ "ids": {
+  "bread": "20261221-040218-bread-report-4d7e",
+  "draft": "20261221-040218-old-draft-afc3",
+  "starfruit": "20261221-040218-starfruit-notes-9d54",
+  "untagged": "20261221-040218-untagged-page-8f30"
+ },
+ "json": {
+  "docs/20261221-040218-bread-report-4d7e/meta.json": {
+   "created": "2026-12-21T04:02:18+00:00",
+   "excerpt": "Sourdough, three sites.",
+   "files": [
+    "report.md"
+   ],
+   "id": "20261221-040218-bread-report-4d7e",
+   "kind": "md",
+   "main": "report.md",
+   "size": 39,
+   "sizes": {
+    "report.md": 39
+   },
+   "source": {
+    "host": "agent-b.example"
+   },
+   "tags": [
+    "bread"
+   ],
+   "title": "Bread report"
+  },
+  "docs/20261221-040218-starfruit-notes-9d54/.versions/1/meta.json": {
+   "created": "2026-12-21T04:02:18+00:00",
+   "excerpt": "A short note about starfruit.",
+   "files": [
+    "notes.md"
+   ],
+   "id": "20261221-040218-starfruit-notes-9d54",
+   "kind": "md",
+   "main": "notes.md",
+   "sessions": [
+    {
+     "name": "s1",
+     "url": ""
+    }
+   ],
+   "size": 48,
+   "sizes": {
+    "notes.md": 48
+   },
+   "source": {
+    "host": "agent-a.example",
+    "session": "s1"
+   },
+   "tags": [
+    "fruit",
+    "notes"
+   ],
+   "title": "Starfruit notes"
+  },
+  "docs/20261221-040218-starfruit-notes-9d54/meta.json": {
+   "created": "2026-12-21T04:02:18+00:00",
+   "excerpt": "A revised note.",
+   "files": [
+    "notes.md"
+   ],
+   "from_pending": "20261221-040218-starfruit-notes-9d54.r20261221040218476215-6f9508",
+   "id": "20261221-040218-starfruit-notes-9d54",
+   "kind": "md",
+   "main": "notes.md",
+   "sessions": [
+    {
+     "name": "s1",
+     "url": ""
+    },
+    {
+     "name": "s2",
+     "url": ""
+    }
+   ],
+   "size": 34,
+   "sizes": {
+    "notes.md": 34
+   },
+   "source": {
+    "host": "agent-a.example",
+    "session": "s2"
+   },
+   "tags": [
+    "fruit",
+    "notes"
+   ],
+   "title": "Starfruit notes",
+   "updated": "2026-12-21T04:02:18+00:00",
+   "version": 2,
+   "versions": [
+    {
+     "created": "2026-12-21T04:02:18+00:00",
+     "from_pending": null,
+     "kind": "md",
+     "n": 1,
+     "size": 48,
+     "title": "Starfruit notes"
+    }
+   ]
+  },
+  "docs/20261221-040218-untagged-page-8f30/meta.json": {
+   "created": "2026-12-21T04:02:18+00:00",
+   "excerpt": "",
+   "files": [
+    "index.html"
+   ],
+   "id": "20261221-040218-untagged-page-8f30",
+   "kind": "html",
+   "main": "index.html",
+   "size": 48,
+   "sizes": {
+    "index.html": 48
+   },
+   "source": {},
+   "tags": [],
+   "title": "Untagged page"
+  },
+  "groups/later.json": {
+   "created": "2026-12-21T04:02:18+00:00",
+   "docs": [
+    "20261221-040218-starfruit-notes-9d54"
+   ],
+   "id": "later",
+   "title": "Later"
+  },
+  "groups/morning.json": {
+   "created": "2026-12-21T04:02:18+00:00",
+   "docs": [
+    "20261221-040218-bread-report-4d7e",
+    "20261221-040218-starfruit-notes-9d54"
+   ],
+   "id": "morning",
+   "title": "Morning reading"
+  },
+  "trash/20261221-040218-old-draft-afc3/meta.json": {
+   "created": "2026-12-21T04:02:18+00:00",
+   "excerpt": "Superseded.",
+   "files": [
+    "draft.md"
+   ],
+   "id": "20261221-040218-old-draft-afc3",
+   "kind": "md",
+   "main": "draft.md",
+   "size": 24,
+   "sizes": {
+    "draft.md": 24
+   },
+   "source": {},
+   "tags": [
+    "bread"
+   ],
+   "title": "Old draft",
+   "trashed": "2026-12-21T04:02:18+00:00"
+  }
+ },
+ "tree": [
+  "docs/20261221-040218-bread-report-4d7e/meta.json",
+  "docs/20261221-040218-bread-report-4d7e/report.md",
+  "docs/20261221-040218-starfruit-notes-9d54/.versions/1/meta.json",
+  "docs/20261221-040218-starfruit-notes-9d54/.versions/1/notes.md",
+  "docs/20261221-040218-starfruit-notes-9d54/meta.json",
+  "docs/20261221-040218-starfruit-notes-9d54/notes.md",
+  "docs/20261221-040218-untagged-page-8f30/index.html",
+  "docs/20261221-040218-untagged-page-8f30/meta.json",
+  "groups/later.json",
+  "groups/morning.json",
+  "trash/20261221-040218-old-draft-afc3/draft.md",
+  "trash/20261221-040218-old-draft-afc3/meta.json"
+ ]
+}
