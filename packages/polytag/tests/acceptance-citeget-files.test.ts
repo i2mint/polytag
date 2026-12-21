@@ -6,6 +6,7 @@
  *
  * @vitest-environment jsdom
  */
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -89,4 +90,48 @@ describe('citeget (#8) on files: one pool, PDFs with their metadata beside them'
     }
     expect((await fs.readdir(join(root, 'references'))).sort()).toEqual(['lee2021.json', 'lee2021.pdf', 'smith2019.json', 'smith2019.pdf']);
   });
+
+  it('each record points at its PDF through a ContentRef, and a reference downloaded twice is found by its hash', async () => {
+    await makePool();
+    // lee2021 is a different paper; a third record has the same bytes as smith2019, fetched again by another report
+    const LEE_PDF = '%PDF-1.4 another paper';
+    await fs.writeFile(join(root, 'references/lee2021.pdf'), LEE_PDF);
+    await fs.writeFile(join(root, 'references/smith2019-again.pdf'), PDF);
+    await fs.writeFile(join(root, 'references/smith2019-again.json'), JSON.stringify({ ...REFERENCES.smith2019, topics: ['nlp'], sources: ['reports/d'] }));
+    const app = await polytag({
+      data: { seed: { records: [], spaces: { topics: { nodes: [], edges: [] }, sources: { nodes: [], edges: [] } } } },
+      spaces: { topics: { profile: 'polyhierarchy' }, sources: { profile: 'filesystem' } },
+      backend: {
+        name: 'bifurcated',
+        options: { metadata: { name: 'folder', options: { root, path: 'references/{id}.json' } }, content: { name: 'fs', options: { root: join(root, 'content') } } },
+      },
+    });
+    const errors: Error[] = [];
+    const opened = await app.open(document.createElement('div'), {
+      env: { fs } as never,
+      codec: { grammar: 'sidecars', primary: 'topics', params: { tagsKey: 'topics', spaces: { sources: 'sources' } } },
+      onError: (e) => errors.push(e),
+    });
+    expect(opened.content).toBeDefined();
+    const hashes = new Map<string, string[]>();
+    for (const record of opened.toSeed().records) {
+      const bytes = await fs.readFile(join(root, `references/${record.id}.pdf`));
+      const hash = createHash('sha256').update(bytes).digest('hex');
+      const ref = await opened.content!.setContent(String(record.id), 'pdf', new Uint8Array(bytes), { mimeType: 'application/pdf', hash });
+      expect(ref).toMatchObject({ _tag: 'ContentRef', itemId: record.id, field: 'pdf', mimeType: 'application/pdf', size: bytes.length, hash });
+      hashes.set(hash, [...(hashes.get(hash) ?? []), String(record.id)]);
+    }
+    // the content is addressable by record id and field, and carries its hash without reading the bytes
+    expect(await opened.content!.headContent!('lee2021', 'pdf')).toMatchObject({ hash: createHash('sha256').update(LEE_PDF).digest('hex') });
+    // the duplicate is the one hash with two records: the memberships to merge are theirs
+    const duplicates = [...hashes.values()].filter((ids) => ids.length > 1);
+    expect(duplicates.map((ids) => ids.sort())).toEqual([['smith2019', 'smith2019-again']]);
+    // the bytes are not in the sidecars: the metadata stays small plain JSON
+    expect(await fs.readFile(join(root, 'references/lee2021.json'), 'utf8')).not.toContain('%PDF');
+    opened.destroy();
+    await opened.flush();
+    expect(errors).toEqual([]);
+  });
+
+  it.todo("merge the duplicates' memberships into one record: needs `mergeItems` in a published @zodal/groups-collection (i2mint/zodal-groups#73 is merged, not yet released)");
 });
