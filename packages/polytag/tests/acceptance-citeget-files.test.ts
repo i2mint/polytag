@@ -6,6 +6,7 @@
  *
  * @vitest-environment jsdom
  */
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +19,7 @@ afterEach(async () => {
   root = '';
 });
 
-const PDF = '%PDF-1.4 not a real pdf'; // the bytes are never read: a sidecar sits beside each file
+const PDF = '%PDF-1.4 not a real pdf'; // stands for the paper; only the content test reads and hashes the bytes
 const REFERENCES = {
   smith2019: { title: 'On X', authors: ['Smith'], year: 2019, url: 'https://example.org/x', status: 'ok', topics: ['ml', 'nlp'], sources: ['reports/c'] },
   lee2021: { title: 'On Y', authors: ['Lee'], year: 2021, url: 'https://example.org/y', status: 'missed', topics: ['ml'], sources: ['reports/a', 'reports/b'] },
@@ -89,4 +90,53 @@ describe('citeget (#8) on files: one pool, PDFs with their metadata beside them'
     }
     expect((await fs.readdir(join(root, 'references'))).sort()).toEqual(['lee2021.json', 'lee2021.pdf', 'smith2019.json', 'smith2019.pdf']);
   });
+
+  it("the bifurcated content half keeps each reference's PDF by id with its hash, and equal hashes reveal a reference downloaded twice", async () => {
+    await makePool();
+    // lee2021 is a different paper; a third record has the same bytes as smith2019, fetched again by another report
+    const LEE_PDF = '%PDF-1.4 another paper';
+    await fs.writeFile(join(root, 'references/lee2021.pdf'), LEE_PDF);
+    await fs.writeFile(join(root, 'references/smith2019-again.pdf'), PDF);
+    await fs.writeFile(join(root, 'references/smith2019-again.json'), JSON.stringify({ ...REFERENCES.smith2019, topics: ['nlp'], sources: ['reports/d'] }));
+    const app = await polytag({
+      data: { seed: { records: [], spaces: { topics: { nodes: [], edges: [] }, sources: { nodes: [], edges: [] } } } },
+      spaces: { topics: { profile: 'polyhierarchy' }, sources: { profile: 'filesystem' } },
+      backend: {
+        name: 'bifurcated',
+        options: { metadata: { name: 'folder', options: { root, path: 'references/{id}.json' } }, content: { name: 'fs', options: { root: join(root, 'content') } } },
+      },
+    });
+    const errors: Error[] = [];
+    const opened = await app.open(document.createElement('div'), {
+      env: { fs } as never,
+      codec: { grammar: 'sidecars', primary: 'topics', params: { tagsKey: 'topics', spaces: { sources: 'sources' } } },
+      onError: (e) => errors.push(e),
+    });
+    expect(opened.content).toBeDefined();
+    const records = opened.toSeed().records.map((r) => String(r.id));
+    for (const id of records) {
+      const bytes = await fs.readFile(join(root, `references/${id}.pdf`));
+      const hash = createHash('sha256').update(bytes).digest('hex'); // the caller supplies the hash: the fs content backend does not return its own digest
+      const ref = await opened.content!.setContent(id, 'pdf', new Uint8Array(bytes), { mimeType: 'application/pdf', hash });
+      expect(ref).toMatchObject({ _tag: 'ContentRef', itemId: id, field: 'pdf', mimeType: 'application/pdf', size: bytes.length, hash });
+    }
+    // the duplicates are found through what the store holds, without reading the bytes back
+    const byHash = new Map<string, string[]>();
+    for (const id of records) {
+      const ref = await opened.content!.headContent!(id, 'pdf');
+      byHash.set(ref!.hash!, [...(byHash.get(ref!.hash!) ?? []), id]);
+    }
+    expect([...byHash.values()].filter((ids) => ids.length > 1).map((ids) => ids.sort())).toEqual([['smith2019', 'smith2019-again']]);
+    expect(byHash.size).toBe(2);
+    // the content lives in its own folder (a copy: the PDFs beside the sidecars are untouched), and the sidecars stay JSON without it
+    expect((await fs.readdir(join(root, 'content'))).sort()).toEqual(['lee2021', 'smith2019', 'smith2019-again']);
+    expect((await fs.readdir(join(root, 'references'))).sort()).toEqual(['lee2021.json', 'lee2021.pdf', 'smith2019-again.json', 'smith2019-again.pdf', 'smith2019.json', 'smith2019.pdf']);
+    opened.destroy();
+    await opened.flush();
+    expect(errors).toEqual([]);
+  });
+
+  it.todo('the content backend addresses the PDFs where they already are, beside the sidecars (a `references/{id}.pdf` path template) and returns its own digest as `hash`: see the follow-up issue on the fs content backend');
+
+  it.todo("merge the duplicates' memberships into one record: needs `mergeItems` in a published @zodal/groups-collection (i2mint/zodal-groups#73 is done on main, not yet released)");
 });
