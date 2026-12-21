@@ -72,7 +72,7 @@ describe("annals' own layout (#7): plain files, no index, read where they lie", 
     // the tags space: the live documents' tags only (the binned draft was tagged `bread` too)
     const edges = (seed.spaces.tags?.edges ?? []).map((e) => [e.parent, e.child]).sort();
     expect(edges).toEqual([['bread', IDS.bread], ['fruit', IDS.starfruit], ['notes', IDS.starfruit]].sort());
-    // the triage view's input: the untagged document is the one nobody filed
+    // the documents in no tag: the untagged one is what a triage view would show
     const filed = new Set(edges.map(([, child]) => child));
     expect([IDS.bread, IDS.starfruit, IDS.untagged].filter((id) => !filed.has(id))).toEqual([IDS.untagged]);
     opened.destroy();
@@ -84,7 +84,9 @@ describe("annals' own layout (#7): plain files, no index, read where they lie", 
     const { opened } = await open();
     const seed = opened.toSeed();
     const groups = Object.entries(seed.spaces).find(([name]) => name !== 'tags')?.[1];
-    const morning = (groups?.edges ?? []).filter((e) => e.parent === 'morning').sort((a, b) => ((a.order ?? '') < (b.order ?? '') ? -1 : 1)); // ranks are plain strings: 'K' before 'f'
+    const morning = (groups?.edges ?? []).filter((e) => e.parent === 'morning');
+    expect(morning.every((e) => typeof e.order === 'string' && e.order !== '')).toBe(true); // every edge carries a rank, or the sort below proves nothing
+    morning.sort((a, b) => (a.order! < b.order! ? -1 : 1)); // ranks are plain strings: 'K' before 'f'
     expect(morning.map((e) => e.child)).toEqual([IDS.bread, IDS.starfruit]); // the order of `docs` in groups/morning.json
     expect((groups?.nodes ?? []).find((n) => n.id === 'morning')).toMatchObject({ payload: { title: 'Morning reading' } }); // a group file's other fields are the group's payload, verbatim
     opened.destroy();
@@ -112,5 +114,6 @@ describe("annals' own layout (#7): plain files, no index, read where they lie", 
     }
   });
 
+  it.todo('a pending replacement folder (docs/<id>.r<stamp>-<hex>/, travelling through the outbox) does not stop the store from opening: i2mint/polytag#109');
   it.todo("a meta file that carries its own `id` keeps it on a write without `writeId: true` (the default drops it from every file when all of them carry it, and annals' store reads `meta['id']`): i2mint/polytag#107");
 });
