@@ -132,6 +132,22 @@ describe('sidecars: ids in some files only', () => {
   });
 });
 
+describe('sidecars: ids in some files only, one of them not its path\'s (#113)', () => {
+  it('says what a write would do, not that a param would settle it', async () => {
+    const files = { 'a.json': { id: 'zz', tags: [] }, 'b.json': { tags: [] } };
+    const read = await readText(JSON.stringify(files), { format: 'json', grammar: 'sidecars' });
+    expect(read.diagnostics.map((d) => d.message)).toEqual([expect.stringContaining('differs'), expect.stringContaining("not every 'id' is its path's id")]);
+    // the note is on the file that differs, not on the first that carries an id
+    const later = await readText(JSON.stringify({ 'a.json': { id: 'a', tags: [] }, 'b.json': { id: 'zz', tags: [] }, 'c.json': { tags: [] } }), { format: 'json', grammar: 'sidecars' });
+    expect(later.diagnostics.map((d) => d.path)).toEqual(['/b.json', '/b.json']);
+    // neither value clears the first warning, so neither is offered as the way to
+    for (const writeId of [true, false]) {
+      const set = await readText(JSON.stringify(files), { format: 'json', grammar: 'sidecars', params: { writeId } });
+      expect(set.diagnostics.map((d) => d.message)).toEqual([expect.stringContaining('differs')]);
+    }
+  });
+});
+
 describe('sidecars: ids in every file (#107)', () => {
   const files = { 'docs/a/meta.json': { id: 'a', tags: ['x'] }, 'docs/b/meta.json': { id: 'b', tags: [] } };
   const io = { format: 'json', grammar: 'sidecars' } as const;

@@ -358,11 +358,12 @@ export const sidecars = defineGrammar<SidecarsParams>({
     }
     // Left open, the files decide: an id every one of them carries, equal to its path's, is written back.
     const undecided = p.writeId === undefined && carrying.length > 0;
-    const keepsId = undecided && carrying.length === matched.length && carrying.every((c) => String(c.inside) === c.id);
+    const odd = carrying.find((c) => String(c.inside) !== c.id);
+    const keepsId = undecided && carrying.length === matched.length && !odd;
     if (keepsId) {
       for (const { path, id, inside } of carrying) if (typeof inside !== 'string') note(path, `its '${p.idKey}' (${String(inside)}) is not a string: writing would make it one (set writeId: true to agree)`, id, 'coerced-scalar');
-    } else if (undecided && carrying.length === matched.length) {
-      note(carrying[0]!.path, `not every '${p.idKey}' is its path's id: writing would remove them all, or with writeId: true write the path's into every file`);
+    } else if (undecided && odd) {
+      note(odd.path, `not every '${p.idKey}' is its path's id: writing would remove them all, or with writeId: true write the path's into every file; correct or remove the ones that differ first`);
     } else if (undecided) {
       note(carrying[0]!.path, `only some files carry '${p.idKey}': writing would remove it from them (set writeId: true to add it to all, false to agree)`);
     }
