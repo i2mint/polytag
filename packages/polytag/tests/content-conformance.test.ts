@@ -176,7 +176,35 @@ describe('the fs content backend', () => {
     await expect(store.setContent('a', 'cover', 'x')).rejects.toThrow(/no path for the field "cover".*"pdf"/);
     await expect(store.setContent('a', 'toString', 'x')).rejects.toThrow(/no path for the field/);
     expect(await readdir(root)).toEqual([]);
-    for (const paths of [{}, { pdf: 'x.pdf' }, { pdf: '../{id}.pdf' }, { pdf: '/{id}.pdf' }, { pdf: '{id}/{id}.pdf' }, { a: 'x/{id}', b: 'X/{id}' }, { a: 'x/{id}', b: 'x/{id}.pdf' }, { a: '{id}.pdf', b: 'notes/{id}.pdf' }]) await expect(open({ paths })).rejects.toThrow(/paths/);
+    for (const paths of [{}, { pdf: 'x.pdf' }, { pdf: '../{id}.pdf' }, { pdf: '/{id}.pdf' }, { pdf: '{id}/{id}.pdf' }, { a: 'x/{id}', b: 'X/{id}' }, { a: 'x/{id}', b: 'x/{id}.pdf' }, { a: '{id}.pdf', b: 'notes/{id}.pdf' }, { a: '.META/{id}.pdf' }]) await expect(open({ paths })).rejects.toThrow(/paths/);
+  });
+
+  it('paths: a file someone else wrote is answered at once, keeps its permissions, and a folder is no content', async () => {
+    const { root, store } = await open({ paths: { pdf: '{id}' } });
+    const file = join(root, 'a.pdf');
+    await fsp.writeFile(file, 'theirs', { mode: 0o600 });
+    const old = new Date(Date.now() - 60_000);
+    await fsp.utimes(file, old, old);
+    const from = performance.now();
+    for (let i = 0; i < 20; i++) expect(await store.setContent('a.pdf', 'pdf', 'mine', { ifAbsent: true })).toMatchObject({ size: 6 });
+    expect(performance.now() - from).toBeLessThan(2_000); // waiting 200 ms each for a sidecar that never comes takes over 4 s
+    await store.setContent('a.pdf', 'pdf', 'mine');
+    if (process.platform !== 'win32') expect((await fsp.stat(file)).mode & 0o777).toBe(0o600);
+    await fsp.mkdir(join(root, 'folder'));
+    expect(await store.headContent!('folder', 'pdf')).toBeNull();
+    expect(await store.headContent!('a.pdf/inside', 'pdf')).toBeNull();
+    await expect(store.setContent('.meta', 'pdf', 'x')).rejects.toThrow(/cannot be part of the path/);
+  });
+
+  it('a file too large to read has no hash of ours, only one the caller gave', async () => {
+    const root = await tempRoot();
+    const tooLarge = Object.assign(new Error('too large'), { code: 'ERR_FS_FILE_TOO_LARGE' });
+    const fs = { ...fsp, readFile: (path: string) => (path.endsWith('.json') ? fsp.readFile(path) : Promise.reject(tooLarge)) };
+    const store = await createBackend(defaultContentBackends(), 'fs', { root }, { fs: fs as never });
+    await store.setContent('d', 'f', 'abc', { mimeType: 'video/mp4' });
+    await store.setContent('d', 'g', 'abc', { hash: 'mine' });
+    expect(await store.headContent!('d', 'f')).toEqual({ _tag: 'ContentRef', itemId: 'd', field: 'f', mimeType: 'video/mp4', size: 3 });
+    expect((await store.headContent!('d', 'g'))!.hash).toBe('mine');
   });
 
   it('refuses a stream, and says to read it first', async () => {

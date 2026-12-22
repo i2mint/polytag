@@ -32,6 +32,7 @@
 
 import { PROFILES, createGroupSpace, inferProfile, resolveProfile, type Edge, type Node } from '@zodal/groups-core';
 import { BackendConflictError, BackendRefusedError, createBackend, defaultBackends, defaultContentBackends, type BackendDescriptor, type BackendEnv, type ContentBackendDescriptor, type ContentStore } from './backends/index.js';
+import { overlap } from './internal/id-template.js';
 import type { Registry } from './internal/registry.js';
 import { capabilitiesOf } from './capabilities.js';
 import { collectionPortOf, type SeedPort } from './seed-port.js';
@@ -455,6 +456,8 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       };
       const store = await createBackend(openOptions.catalog ?? defaultBackends(), chosen.name, chosen.options, env);
       const content = contentConfig ? await createBackend(openOptions.contentCatalog ?? defaultContentBackends(), contentConfig.name, contentConfig.options, openOptions.env ?? defaultEnv(contentConfig.name)) : undefined;
+      const [clash] = (content?.files ?? []).filter((path) => store.files?.some((other) => overlap(path, other)));
+      if (clash) throw new Error(`bifurcated: the content's path ${JSON.stringify(clash)} can be one of the metadata's files (${store.files!.map((f) => JSON.stringify(f)).join(', ')}): give it an ending of its own`);
       const wanted = openOptions.space ?? (spaces.groups ? 'groups' : names[0]);
       const maxRecords = openOptions.maxRecords ?? 20_000;
       let seed = collection;

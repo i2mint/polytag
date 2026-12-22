@@ -174,5 +174,19 @@ describe('citeget (#8) on files: one pool, PDFs with their metadata beside them'
     expect(errors).toEqual([]);
   });
 
+  it('content that could overwrite a sidecar of the metadata half is refused before anything is read or written', async () => {
+    await makePool();
+    const before = await fs.readFile(join(root, 'references/smith2019.json'), 'utf8');
+    for (const [contentRoot, pdf] of [[root, 'references/{id}.json'], [root, 'references/{id}'], [`${root}/references/`, '{id}.JSON']] as const) {
+      const app = await polytag({
+        data: { seed: { records: [], spaces: { topics: { nodes: [], edges: [] } } } },
+        spaces: { topics: { profile: 'polyhierarchy' } },
+        backend: { name: 'bifurcated', options: { metadata: { name: 'folder', options: { root, path: 'references/{id}.json' } }, content: { name: 'fs', options: { root: contentRoot, paths: { pdf } } } } },
+      });
+      await expect(app.open(document.createElement('div'), { env: { fs } as never, codec: { grammar: 'sidecars', primary: 'topics', params: { tagsKey: 'topics' } } })).rejects.toThrow(/can be one of the metadata's files/);
+    }
+    expect(await fs.readFile(join(root, 'references/smith2019.json'), 'utf8')).toBe(before);
+  });
+
   it.todo("merge the duplicates' memberships into one record: needs `mergeItems` in a published @zodal/groups-collection (i2mint/zodal-groups#73 is done on main, not yet released)");
 });

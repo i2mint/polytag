@@ -235,6 +235,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
       replaceable: false,
       refusesRemovals: removed === 'refuse',
       codecParams: { path: main, ...(also.length ? { also } : {}) },
+      files: [main, ...also].map((path) => `${base}/${path}`),
       load: async () => {
         const next = new Map<string, { text: string; value: string }>();
         const document: [string, unknown][] = [];

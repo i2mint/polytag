@@ -92,6 +92,11 @@ export interface DocumentStore {
   readonly codecParams?: Readonly<Record<string, unknown>>;
   /** `false`: a stored document the caller cannot use is never saved over (many files, not one document). */
   readonly replaceable?: boolean;
+  /**
+   * The files it reads and writes, as path templates with `{id}`: a content store that could write one
+   * of them is refused beside it. Absent: not said.
+   */
+  readonly files?: readonly string[];
   /** `true`: a save that would remove something stored is refused, so the view does not offer to. */
   readonly refusesRemovals?: boolean;
 }
