@@ -89,7 +89,7 @@ export interface ParseResult<P = unknown> {
   readonly records?: readonly string[];
   /** Further named group spaces over the same records (the `spaces` param of record grammars). */
   readonly spaces?: Readonly<Record<string, SpaceSnapshot>>;
-  /** Params the caller left out and the input itself settled (`sidecars`' `writeId`): write with them too, to give the files back as they were. */
+  /** Params the caller left out and the input itself settled (`sidecars`' `writeId`): write with them too, and with the read's other params, to give the files back as they were. */
   readonly settled?: Readonly<Record<string, unknown>>;
 }
 

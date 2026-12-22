@@ -362,7 +362,7 @@ export const sidecars = defineGrammar<SidecarsParams>({
     if (keepsId) {
       for (const { path, id, inside } of carrying) if (typeof inside !== 'string') note(path, `its '${p.idKey}' (${String(inside)}) is not a string: writing would make it one (set writeId: true to agree)`, id, 'coerced-scalar');
     } else if (undecided && carrying.length === matched.length) {
-      note(carrying[0]!.path, `not every '${p.idKey}' is its path's id: writing would remove them all (set writeId: true to write the path's into every file, false to agree)`);
+      note(carrying[0]!.path, `not every '${p.idKey}' is its path's id: writing would remove them all, or with writeId: true write the path's into every file`);
     } else if (undecided) {
       note(carrying[0]!.path, `only some files carry '${p.idKey}': writing would remove it from them (set writeId: true to add it to all, false to agree)`);
     }
