@@ -4,7 +4,8 @@
  * documents: one tagged, one untagged, one replaced (so it has a `.versions/1/` of its own) and
  * one in the bin, plus two group files. It is the real shape: `source` is an object, a replace
  * leaves `from_pending` and `sessions` in the meta, `trash/` and `.versions/` sit beside the live
- * documents. Nothing here reads or changes the annals repository.
+ * documents. `pending` is what it wrote, in the same way, for a replacement of one of them that has
+ * not been applied yet. Nothing here reads or changes the annals repository.
  *
  * @vitest-environment jsdom
  */
@@ -25,10 +26,11 @@ afterEach(async () => {
 });
 
 /** The store on disk: every file annals wrote (the JSON as annals wrote it, the documents' own files as stand-in text). */
-async function makeStore(): Promise<void> {
+async function makeStore({ pending = false } = {}): Promise<void> {
   root = await fs.mkdtemp(join(tmpdir(), 'polytag-annals-'));
-  for (const path of STORE.tree) {
-    const json = (STORE.json as Record<string, unknown>)[path];
+  const contents: Record<string, unknown> = { ...STORE.json, ...STORE.pending.json };
+  for (const path of [...STORE.tree, ...(pending ? STORE.pending.tree : [])]) {
+    const json = contents[path];
     await fs.mkdir(join(root, dirname(path)), { recursive: true });
     await fs.writeFile(join(root, path), json === undefined ? `content of ${path}\n` : JSON.stringify(json, null, 1));
   }
@@ -46,10 +48,10 @@ const listing = async (dir = root): Promise<string[]> => {
 const snapshot = async (): Promise<Record<string, string>> =>
   Object.fromEntries(await Promise.all((await listing()).map(async (p) => [p, await fs.readFile(join(root, p), 'utf8')] as const)));
 
-const open = async (extra: Record<string, unknown> = {}) => {
+const open = async (extra: Record<string, unknown> = {}, folder: Record<string, unknown> = {}) => {
   const app = await polytag({
     data: { seed: { records: [], spaces: { tags: { nodes: [], edges: [] } } } },
-    backend: { name: 'folder', options: { root, path: 'docs/{id}/meta.json', also: ['groups/{id}.json'] } },
+    backend: { name: 'folder', options: { root, path: 'docs/{id}/meta.json', also: ['groups/{id}.json'], ...folder } },
   });
   const errors: Error[] = [];
   const opened = await app.open(document.createElement('div'), {
@@ -113,5 +115,27 @@ describe("annals' own layout (#7): plain files, no index, read where they lie", 
     }
   });
 
-  it.todo('a pending replacement folder (docs/<id>.r<stamp>-<hex>/, travelling through the outbox) does not stop the store from opening: i2mint/polytag#109');
+  it('a pending replacement folder is left alone with `ignore`, and the live documents stay editable (#109)', async () => {
+    await makeStore({ pending: true });
+    const before = await snapshot();
+    // without it the store opens read-only: the folder's meta.json carries the id of the document it replaces
+    const refused = await open();
+    expect(refused.opened.readOnly).toBe(true);
+    expect(refused.errors.map(String).join()).toMatch(/differs from the path's id/);
+    refused.opened.destroy();
+    await refused.opened.flush();
+
+    const { opened, errors } = await open({}, { ignore: ['docs/*.r*-*'] });
+    expect(opened.readOnly).toBe(false);
+    expect(opened.toSeed().records.map((r) => r.id).sort()).toEqual([IDS.bread, IDS.starfruit, IDS.untagged].sort());
+    opened.model.dispatch('select', { ids: [IDS.bread] });
+    opened.model.dispatch('tag-new', { name: 'urgent' });
+    await opened.flush();
+    opened.destroy();
+    await opened.flush();
+    expect(errors).toEqual([]);
+    const after = await snapshot();
+    expect(Object.keys(after).filter((p) => after[p] !== before[p])).toEqual([`docs/${IDS.bread}/meta.json`]);
+    expect(Object.keys(after)).toEqual(Object.keys(before));
+  });
 });
