@@ -11,7 +11,7 @@
 
 import type { ContentRef } from '@zodal/core';
 import { z } from 'zod';
-import { ID, overlap, template } from '../internal/id-template.js';
+import { ID, overlap, placed, template, type StoreFile } from '../internal/id-template.js';
 import { foldPath, safePath } from '../internal/paths.js';
 import { createRegistry, type Registry } from '../internal/registry.js';
 import type { BackendDescriptor } from './documents.js';
@@ -43,8 +43,8 @@ export interface ContentStore {
   headContent?(id: string, field: string): Promise<ContentRef | null>;
   /** A directly fetchable address, or `null`. */
   getUrl?(id: string, field: string): Promise<string | null>;
-  /** The files it writes, as path templates with `{id}`, where it was given them (`DocumentStore.files` is the metadata's). */
-  readonly files?: readonly string[];
+  /** The files it writes, where it was given them (`DocumentStore.files` is the metadata's). */
+  readonly files?: readonly StoreFile[];
 }
 
 /** A descriptor of a content backend. */
@@ -121,6 +121,8 @@ export interface FsBytesLike {
   unlink(path: string): Promise<void>;
   /** The size of a file (and, where known, when it was written, its permissions and that it is a file); rejects with `ENOENT` when it is not there. */
   stat(path: string): Promise<{ readonly size: number; readonly mtimeMs?: number; readonly mode?: number; isFile?(): boolean }>;
+  /** The folder's one real name, to see that the metadata's files are not in the way; without it paths are compared as written. */
+  realpath?(path: string): Promise<string>;
   /** Keeps a replaced file's permissions; without it the new file has the default ones. */
   chmod?(path: string, mode: number): Promise<void>;
 }
@@ -193,7 +195,7 @@ const fsContentOptions = z.strictObject({
     .refine((paths) => Object.keys(paths).length > 0, 'paths needs a field')
     .refine((paths) => {
       const all = Object.values(paths);
-      return !all.some((one, i) => all.slice(i + 1).some((other) => overlap(one, other)));
+      return !all.some((one, i) => all.slice(i + 1).some((other) => overlap({ path: one, nested: true }, { path: other, nested: true })));
     }, 'two fields must not be able to share a file')
     .refine((paths) => !Object.values(paths).some(inSidecars), `'${SIDECARS}' is where the sidecars go`)
     .optional(),
@@ -316,8 +318,9 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
     };
     /** After losing an `ifAbsent` race: the winner's sidecar follows its content, so give it a moment. A file that was there before has none to wait for. */
     const settledHead = async (id: string, field: string): Promise<ContentRef> => {
-      const written = (await fs.stat(fileOf(id, field)).catch(() => undefined))?.mtimeMs;
-      const attempts = written !== undefined && Date.now() - written > SIDECAR_WAIT_MS ? 0 : 20;
+      const at = await fs.stat(fileOf(id, field)).catch(() => undefined);
+      if (at?.isFile?.() === false) throw new Error(`fs content backend: a folder is where the file of ${JSON.stringify(id)}, field ${JSON.stringify(field)}, would be`);
+      const attempts = at?.mtimeMs !== undefined && Math.abs(Date.now() - at.mtimeMs) > SIDECAR_WAIT_MS ? 0 : 20;
       for (let attempt = 0; attempt < attempts; attempt++) {
         try {
           await fs.stat(metaOf(id, field));
@@ -330,8 +333,9 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
       if (!ref) throw new Error(`fs content backend: ${JSON.stringify(id)} field ${JSON.stringify(field)} disappeared while being written`);
       return ref;
     };
+    const files = paths && (await Promise.all(Object.values(paths).map(async (path) => ({ path: await placed(fs.realpath && ((p) => fs.realpath!(p)), base, path), nested: true }))));
     return {
-      ...(paths ? { files: Object.values(paths).map((path) => `${base}/${path}`) } : {}),
+      ...(files ? { files } : {}),
       async setContent(id, field, content, init = {}) {
         const data = await bytesOf(content);
         for (const path of [fileOf(id, field), metaOf(id, field)]) await fs.mkdir(parentOf(path), { recursive: true });

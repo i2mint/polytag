@@ -193,6 +193,7 @@ describe('the fs content backend', () => {
     await fsp.mkdir(join(root, 'folder'));
     expect(await store.headContent!('folder', 'pdf')).toBeNull();
     expect(await store.headContent!('a.pdf/inside', 'pdf')).toBeNull();
+    await expect(store.setContent('folder', 'pdf', 'x', { ifAbsent: true })).rejects.toThrow(/a folder is where the file/);
     await expect(store.setContent('.meta', 'pdf', 'x')).rejects.toThrow(/cannot be part of the path/);
   });
 

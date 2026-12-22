@@ -23,7 +23,7 @@
  */
 
 import { z } from 'zod';
-import { ID, template } from '../internal/id-template.js';
+import { ID, placed, template } from '../internal/id-template.js';
 import { safePath, foldPath } from '../internal/paths.js';
 import { BackendConflictError, BackendRefusedError, type BackendDescriptor, type FsLike } from './documents.js';
 
@@ -235,7 +235,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
       replaceable: false,
       refusesRemovals: removed === 'refuse',
       codecParams: { path: main, ...(also.length ? { also } : {}) },
-      files: [main, ...also].map((path) => `${base}/${path}`),
+      files: await Promise.all([main, ...also].map(async (path) => ({ path: await placed((p) => fs.realpath(p), base, path), nested }))),
       load: async () => {
         const next = new Map<string, { text: string; value: string }>();
         const document: [string, unknown][] = [];

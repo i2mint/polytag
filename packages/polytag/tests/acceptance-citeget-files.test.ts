@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { polytag } from '../src/index.js';
 
@@ -177,13 +177,26 @@ describe('citeget (#8) on files: one pool, PDFs with their metadata beside them'
   it('content that could overwrite a sidecar of the metadata half is refused before anything is read or written', async () => {
     await makePool();
     const before = await fs.readFile(join(root, 'references/smith2019.json'), 'utf8');
-    for (const [contentRoot, pdf] of [[root, 'references/{id}.json'], [root, 'references/{id}'], [`${root}/references/`, '{id}.JSON']] as const) {
+    const linked = `${root}-linked`;
+    if (process.platform !== 'win32') await fs.symlink(root, linked);
+    const folder = { name: 'folder', options: { root, path: 'references/{id}.json' } };
+    const oneFile = { name: 'fs', options: { path: join(root, 'references/smith2019.json') } };
+    const clashes: [typeof folder | typeof oneFile, string, string][] = [
+      [folder, root, 'references/{id}.json'],
+      [folder, root, 'references/{id}'],
+      [folder, `${root}/references/`, '{id}.JSON'],
+      [folder, `${root}/.//references/.`, '{id}.json'],
+      [folder, relative(process.cwd(), root), 'references/{id}.json'],
+      ...(process.platform !== 'win32' ? [[folder, linked, 'references/{id}.json'] as [typeof folder, string, string]] : []),
+      [oneFile, root, 'references/{id}'],
+    ];
+    for (const [metadata, contentRoot, pdf] of clashes) {
       const app = await polytag({
         data: { seed: { records: [], spaces: { topics: { nodes: [], edges: [] } } } },
         spaces: { topics: { profile: 'polyhierarchy' } },
-        backend: { name: 'bifurcated', options: { metadata: { name: 'folder', options: { root, path: 'references/{id}.json' } }, content: { name: 'fs', options: { root: contentRoot, paths: { pdf } } } } },
+        backend: { name: 'bifurcated', options: { metadata, content: { name: 'fs', options: { root: contentRoot, paths: { pdf } } } } },
       });
-      await expect(app.open(document.createElement('div'), { env: { fs } as never, codec: { grammar: 'sidecars', primary: 'topics', params: { tagsKey: 'topics' } } })).rejects.toThrow(/can be one of the metadata's files/);
+      await expect(app.open(document.createElement('div'), { env: { fs } as never, codec: { grammar: 'sidecars', primary: 'topics', params: { tagsKey: 'topics' } } }), `${contentRoot} ${pdf}`).rejects.toThrow(/can be one of the metadata's files/);
     }
     expect(await fs.readFile(join(root, 'references/smith2019.json'), 'utf8')).toBe(before);
   });
