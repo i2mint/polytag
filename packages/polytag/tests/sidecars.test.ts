@@ -1,6 +1,6 @@
 /** The `sidecars` grammar: a file per item (the layouts of i2mint/polytag#7 and #8). */
 import { describe, expect, it } from 'vitest';
-import { type SpaceSnapshot, createGrammarRegistry, readText, roundTrip, writeText } from '../src/index.js';
+import { type SpaceSnapshot, createGrammarRegistry, grammarCodec, readText, roundTrip, writeText } from '../src/index.js';
 
 const sidecars = createGrammarRegistry().get('sidecars')!;
 
@@ -129,5 +129,67 @@ describe('sidecars: ids in some files only', () => {
     expect(read.diagnostics.map((d) => d.severity)).toEqual(['warning']);
     const kept = await readText(JSON.stringify(files), { format: 'json', grammar: 'sidecars', params: { writeId: true } });
     expect(kept.diagnostics).toEqual([]);
+  });
+});
+
+describe('sidecars: ids in every file (#107)', () => {
+  const files = { 'docs/a/meta.json': { id: 'a', tags: ['x'] }, 'docs/b/meta.json': { id: 'b', tags: [] } };
+  const io = { format: 'json', grammar: 'sidecars' } as const;
+  const params = { path: 'docs/{id}/meta.json' };
+  const again = async (input: object, p: Record<string, unknown> = params) => {
+    const read = await readText(JSON.stringify(input), { ...io, params: p });
+    const written = await writeText(read.space, { ...io, params: read.params, spaces: read.spaces });
+    return { read, output: JSON.parse(written.text) as unknown };
+  };
+
+  it('keeps them on a write, with no param set', async () => {
+    const { read, output } = await again(files);
+    expect(read.diagnostics).toEqual([]);
+    expect(read.params).toMatchObject({ writeId: true });
+    expect(output).toEqual(files);
+  });
+
+  it('keeps them beside group files and files of a further template, which carry ids of their own or none', async () => {
+    const store = { ...files, 'groups/g.json': { title: 'G', members: ['b', 'a'] } };
+    expect((await again(store, { ...params, members: { path: 'groups/{id}.json' } })).output).toEqual(store);
+    const { read } = await again({ ...files, 'groups/g.json': {} }, { ...params, also: ['groups/{id}.json'] });
+    expect(read.params).toMatchObject({ writeId: true });
+  });
+
+  it('keeps them under another idKey, and does not take an unrelated `id` for one', async () => {
+    const uid = { 'a.json': { uid: 'a', tags: [] }, 'b.json': { uid: 'b', tags: [] } };
+    expect((await again(uid, { idKey: 'uid' })).output).toEqual(uid);
+    // `id` equals the path's, but the caller says the id field is `uid`: no `uid` is added
+    const other = { 'a.json': { id: 'a', tags: [] }, 'b.json': { id: 'b', tags: [] } };
+    expect((await again(other, { idKey: 'uid' })).output).toEqual(other);
+  });
+
+  it('drops them when told to, and adds none to files without', async () => {
+    expect((await again(files, { ...params, writeId: false })).output).toEqual({ 'docs/a/meta.json': { tags: ['x'] }, 'docs/b/meta.json': { tags: [] } });
+    const without = { 'docs/a/meta.json': { tags: [] }, 'docs/b/meta.json': { tags: [] } };
+    expect((await again(without)).output).toEqual(without);
+    expect((await again({})).read.params).not.toHaveProperty('writeId');
+  });
+
+  it('an explicit undefined is a param left out', async () => {
+    expect((await again(files, { ...params, writeId: undefined })).output).toEqual(files);
+  });
+
+  it('settles nothing when one differs from its path (a warning says so)', async () => {
+    const { read } = await again({ ...files, 'docs/c/meta.json': { id: 'z', tags: [] } });
+    expect(read.diagnostics.map((d) => d.message)).toEqual([expect.stringContaining('differs')]);
+    expect(read.params).not.toHaveProperty('writeId');
+  });
+
+  it('warns before turning a number into a string', async () => {
+    const numbered = { 'docs/1/meta.json': { id: 1, tags: [] } };
+    const { read } = await again(numbered);
+    expect(read.diagnostics).toMatchObject([{ severity: 'warning', code: 'coerced-scalar', ids: ['1'] }]);
+    expect((await again(numbered, { ...params, writeId: false })).read.diagnostics).toEqual([]);
+  });
+
+  it('keeps them through a codec, decode then encode', async () => {
+    const codec = grammarCodec(sidecars, params);
+    expect(codec.encode(codec.decode(files))).toEqual(files);
   });
 });
