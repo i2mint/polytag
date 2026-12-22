@@ -4,6 +4,10 @@
  * (`docs/{id}/meta.json`, or `{id}.json` beside other files): what the `sidecars` grammar reads, so
  * `app.open(el, { codec: { grammar: 'sidecars' } })` works over files already on disk. `also` adds
  * further templates whose files are part of the same document (`groups/{id}.json`, one per group).
+ * `ignore` leaves out files and folders that match a template but are no item: a half-done
+ * replacement some other program keeps beside the live one (`docs/*.r*-*`), a backup. They are not
+ * read, written, removed or counted (nor reported: keep a pattern narrow), and a save with an item
+ * whose file would be one is refused. A pattern starts at the root, case counts, and only `*` is special.
  *
  * A save writes only the files whose content changed, key order aside (the others keep their bytes),
  * each beside itself and then renamed over. It checks every file it is about to change against what it last read
@@ -49,10 +53,41 @@ const template = z
   .refine((p) => p.split(ID).length === 2, `path needs '${ID}' exactly once`)
   .refine((p) => safePath(p.split(ID).join('x')), 'path must be relative, with no "..", "." or empty segment and no backslash');
 
+const ANY = '*';
+
+const ignorePattern = z
+  .string()
+  .max(1024)
+  .refine((p) => safePath(p.split(ANY).join('x')), "ignore patterns are relative paths ('*' is any text but '/'), with no \"..\", \".\" or empty segment and no backslash")
+  .refine((p) => !p.includes(ANY + ANY), "ignore patterns have no '**': '*' stays inside one path segment");
+
+/** Does one path segment match one pattern segment, where `*` is any run of characters? */
+const segmentMatches = (segment: string, pattern: string): boolean => {
+  const [head, ...rest] = pattern.split(ANY) as [string, ...string[]];
+  const tail = rest.pop();
+  if (tail === undefined) return segment === head;
+  if (!segment.startsWith(head)) return false;
+  let at = head.length;
+  for (const part of rest) {
+    const found = segment.indexOf(part, at);
+    if (found < 0) return false;
+    at = found + part.length;
+  }
+  return segment.length - tail.length >= at && segment.endsWith(tail);
+};
+
+/** Does `pattern` match `path`, or a folder it is in? */
+const ignoredBy = (path: string, pattern: string): boolean => {
+  const segments = path.split('/');
+  const wanted = pattern.split('/');
+  return wanted.length <= segments.length && wanted.every((w, i) => segmentMatches(segments[i]!, w));
+};
+
 const folderOptions = z.strictObject({
   root: z.string().min(1).max(4096).refine((p) => !p.includes('\0'), 'root must not contain a NUL character'),
   path: template.default(`${ID}.json`),
   also: z.array(template).max(16).default([]),
+  ignore: z.array(ignorePattern).max(16).default([]),
   removed: z.enum(['refuse', 'delete']).default('refuse'),
   nested: z.boolean().default(false),
   maxFiles: z.number().int().positive().max(1_000_000).default(20_000),
@@ -89,6 +124,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
     { name: 'root', label: 'Folder', type: 'string', required: true },
     { name: 'path', label: "Where each item's file is, with {id} once", type: 'string' },
     { name: 'also', label: 'Further templates (group files)', type: 'json' },
+    { name: 'ignore', label: "Files and folders to leave alone ('*' is any text but '/')", type: 'json' },
     { name: 'removed', label: "A removed item's file: 'refuse' the save, or 'delete' it", type: 'string' },
     { name: 'nested', label: 'Ids may contain / (files in subfolders)', type: 'boolean' },
     { name: 'maxFiles', label: 'Most files', type: 'number' },
@@ -99,7 +135,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
     if (!r.success) throw new Error(`folder: ${r.error.issues.map((i) => `${i.path.join('.') || '(options)'}: ${i.message}`).join('; ')}`);
     return r.data;
   },
-  create: async ({ root, path: main, also, removed, nested, maxFiles }, env) => {
+  create: async ({ root, path: main, also, ignore, removed, nested, maxFiles }, env) => {
     const fs = env.fs;
     if (!isFolderFs(fs)) throw new Error('the folder backend is not available here (no file system with readdir and mkdir)');
     const base = root.replace(/[\\/]+$/, '');
@@ -108,8 +144,10 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
       return { head, tail, depth: text.split('/').length, start: head.slice(0, head.lastIndexOf('/') + 1) };
     });
     const all = [main, ...also].map((t) => JSON.stringify(t)).join(' or ');
+    const ignored = (path: string): boolean => ignore.some((pattern) => ignoredBy(path, pattern));
     const matches = (path: string): boolean =>
       safePath(path) &&
+      !ignored(path) &&
       templates.some(({ head, tail, depth }) => path.length > head.length + tail.length && path.startsWith(head) && path.endsWith(tail) && (nested || path.split('/').length === depth));
     // Only the folders the templates fix are walked, and (unless `nested`) only as deep as they go.
     const starts = [...new Set(templates.map((t) => t.start))].sort();
@@ -143,7 +181,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
         for (const entry of entries) {
           const path = `${dir}${entry.name}`;
           if (entry.isDirectory()) {
-            if (!entry.name.startsWith('.') && entry.name !== 'node_modules' && (nested || path.split('/').length < deepest)) await walk(`${path}/`);
+            if (!entry.name.startsWith('.') && entry.name !== 'node_modules' && !ignored(path) && (nested || path.split('/').length < deepest)) await walk(`${path}/`);
           } else if (entry.isFile() && matches(path)) {
             if (found.size >= maxFiles) throw new Error(`folder backend: more than ${maxFiles} files match ${all}`);
             found.add(path);
@@ -220,9 +258,12 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
       save: async (document) => {
         if (typeof document !== 'object' || document === null || Array.isArray(document)) throw new Error('folder backend: the document must be a map of file path → content');
         const entries = Object.entries(document);
+        const named = (paths: string[]) => `${paths.slice(0, 3).map((p) => JSON.stringify(p)).join(', ')} ${paths.length > 3 ? `and ${paths.length - 3} more ` : ''}`;
+        const hidden = entries.filter(([path]) => ignored(path)).map(([path]) => path);
+        if (hidden.length) throw new Error(`folder backend: ${named(hidden)}would not be read back: 'ignore' names them (${ignore.map((p) => JSON.stringify(p)).join(', ')}); use other ids or a narrower pattern`);
         const stray = entries.filter(([path]) => !matches(path)).map(([path]) => path);
         if (stray.length) {
-          throw new Error(`folder backend: ${stray.slice(0, 3).map((p) => JSON.stringify(p)).join(', ')} ${stray.length > 3 ? `and ${stray.length - 3} more ` : ''}do not match ${all}; open with a codec that writes one file per item (grammar 'sidecars')`);
+          throw new Error(`folder backend: ${named(stray)}do not match ${all}; open with a codec that writes one file per item (grammar 'sidecars')`);
         }
         const changed = entries.map(([path, content]) => ({ path, value: canonical(content), content })).filter(({ path, value }) => known.get(path)?.value !== value);
         const wanted = new Set(entries.map(([path]) => path));

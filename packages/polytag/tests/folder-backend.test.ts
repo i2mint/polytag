@@ -52,6 +52,34 @@ describe('folder backend', () => {
     await expect(store.save({ 'elsewhere/x.json': {} })).rejects.toThrow(/do not match/);
   });
 
+  it('leaves alone what `ignore` names: not read, written, removed or counted', async () => {
+    const pending = 'docs/a.r2026-0b7e/meta.json';
+    await put(A, '{"n":1}');
+    await put(pending, '{"n":2}');
+    await put('docs/draft-x/meta.json', '{}');
+    const store = await open({ ignore: ['docs/*.r*-*', 'docs/draft-*'], removed: 'delete', maxFiles: 1 });
+    expect(await store.load()).toEqual({ [A]: { n: 1 } });
+    await store.save({ [B]: { n: 3 } });
+    expect(await get(pending)).toBe('{"n":2}');
+    expect(await get('docs/draft-x/meta.json')).toBe('{}');
+    // an item that would be hidden at the next load is refused, not lost
+    await expect(store.save({ [B]: { n: 3 }, 'docs/draft-y/meta.json': {} })).rejects.toThrow(/docs\/draft-y.*'ignore' names them/);
+  });
+
+  it('matches `ignore` segment by segment, a folder with everything in it', async () => {
+    const files = ['docs/a/meta.json', 'docs/ab/meta.json', 'docs/aXbXc/meta.json', 'docs/abc/meta.json'];
+    for (const f of files) await put(f, '{}');
+    const left = async (...ignore: string[]) => Object.keys(((await (await open({ ignore })).load()) ?? {}) as object).sort();
+    const without = (...gone: string[]) => files.filter((f) => !gone.includes(f)).sort();
+    expect(await left('docs/a')).toEqual(without('docs/a/meta.json'));
+    expect(await left('docs/a*b*c')).toEqual(without('docs/aXbXc/meta.json', 'docs/abc/meta.json'));
+    expect(await left('docs/ab*b')).toEqual(files.slice().sort()); // the two parts may not overlap
+    expect(await left('a*')).toEqual(files.slice().sort()); // from the root, not anywhere
+    expect(await left('docs/*/meta.json')).toEqual([]);
+    expect(await left('*')).toEqual([]);
+    for (const bad of ['', '/docs', '../x', 'docs//a', 'docs/', '**/meta.json']) await expect(open({ ignore: [bad] })).rejects.toThrow(/ignore/);
+  });
+
   it('has nothing to load in an empty folder, and says so when the folder is not there', async () => {
     expect(await (await open()).load()).toBeUndefined();
     await expect((await open({ root: join(root, 'nowhere') })).load()).rejects.toThrow(/no folder at/);

@@ -157,6 +157,37 @@
    "trashed": "2026-12-21T04:02:18+00:00"
   }
  },
+ "pending": {
+  "json": {
+   "docs/20261221-040218-bread-report-4d7e.r20261222001547175757-0b7e72/meta.json": {
+    "created": "2026-12-22T00:15:47+00:00",
+    "excerpt": "A second bake.",
+    "files": [
+     "report.md"
+    ],
+    "id": "20261221-040218-bread-report-4d7e",
+    "kind": "md",
+    "main": "report.md",
+    "pending_id": "20261221-040218-bread-report-4d7e.r20261222001547175757-0b7e72",
+    "replaces": "20261221-040218-bread-report-4d7e",
+    "size": 31,
+    "sizes": {
+     "report.md": 31
+    },
+    "source": {
+     "host": "kitchen"
+    },
+    "tags": [
+     "bread"
+    ],
+    "title": "Bread report"
+   }
+  },
+  "tree": [
+   "docs/20261221-040218-bread-report-4d7e.r20261222001547175757-0b7e72/meta.json",
+   "docs/20261221-040218-bread-report-4d7e.r20261222001547175757-0b7e72/report.md"
+  ]
+ },
  "tree": [
   "docs/20261221-040218-bread-report-4d7e/meta.json",
   "docs/20261221-040218-bread-report-4d7e/report.md",
