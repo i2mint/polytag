@@ -181,6 +181,10 @@ describe('citeget (#8) on files: one pool, PDFs with their metadata beside them'
     if (process.platform !== 'win32') await fs.symlink(root, linked);
     const folder = { name: 'folder', options: { root, path: 'references/{id}.json' } };
     const oneFile = { name: 'fs', options: { path: join(root, 'references/smith2019.json') } };
+    const linkedFile = { name: 'fs', options: { path: join(root, 'index.json') } };
+    if (process.platform !== 'win32') await fs.symlink(oneFile.options.path, linkedFile.options.path);
+    if (process.platform !== 'win32') await fs.symlink(root, join(root, 'in'));
+    const inMeta = { name: 'fs', options: { path: join(root, '.meta/smith2019/pdf.json') } };
     const clashes: [typeof folder | typeof oneFile, string, string][] = [
       [folder, root, 'references/{id}.json'],
       [folder, root, 'references/{id}'],
@@ -189,6 +193,10 @@ describe('citeget (#8) on files: one pool, PDFs with their metadata beside them'
       [folder, relative(process.cwd(), root), 'references/{id}.json'],
       ...(process.platform !== 'win32' ? [[folder, linked, 'references/{id}.json'] as [typeof folder, string, string]] : []),
       [oneFile, root, 'references/{id}'],
+      [folder, `${root}/nope/../references`, '{id}.json'],
+      ...(process.platform !== 'win32' ? [[folder, `${root}/nope/../in/references`, '{id}.json'] as [typeof folder, string, string]] : []), // `in` is a link
+      ...(process.platform !== 'win32' ? [[linkedFile, root, 'references/{id}.json'] as [typeof oneFile, string, string]] : []),
+      [inMeta, root, 'references/{id}.pdf'], // where a sidecar of the content goes
     ];
     for (const [metadata, contentRoot, pdf] of clashes) {
       const app = await polytag({
