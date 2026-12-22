@@ -23,6 +23,7 @@
  */
 
 import { z } from 'zod';
+import { ID, template } from '../internal/id-template.js';
 import { safePath, foldPath } from '../internal/paths.js';
 import { BackendConflictError, BackendRefusedError, type BackendDescriptor, type FsLike } from './documents.js';
 
@@ -45,13 +46,6 @@ const isFolderFs = (fs: unknown): fs is FolderFsLike => {
   const f = fs as Record<string, unknown> | undefined;
   return !!f && ['readFile', 'writeFile', 'rename', 'readdir', 'mkdir', 'realpath', 'unlink'].every((m) => typeof f[m] === 'function');
 };
-
-const ID = '{id}';
-
-const template = z
-  .string()
-  .refine((p) => p.split(ID).length === 2, `path needs '${ID}' exactly once`)
-  .refine((p) => safePath(p.split(ID).join('x')), 'path must be relative, with no "..", "." or empty segment and no backslash');
 
 const ANY = '*';
 

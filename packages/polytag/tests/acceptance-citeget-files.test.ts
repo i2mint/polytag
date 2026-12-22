@@ -116,7 +116,7 @@ describe('citeget (#8) on files: one pool, PDFs with their metadata beside them'
     const records = opened.toSeed().records.map((r) => String(r.id));
     for (const id of records) {
       const bytes = await fs.readFile(join(root, `references/${id}.pdf`));
-      const hash = createHash('sha256').update(bytes).digest('hex'); // the caller supplies the hash: the fs content backend does not return its own digest
+      const hash = createHash('sha256').update(bytes).digest('hex'); // a caller's own hash is kept as given
       const ref = await opened.content!.setContent(id, 'pdf', new Uint8Array(bytes), { mimeType: 'application/pdf', hash });
       expect(ref).toMatchObject({ _tag: 'ContentRef', itemId: id, field: 'pdf', mimeType: 'application/pdf', size: bytes.length, hash });
     }
@@ -136,7 +136,43 @@ describe('citeget (#8) on files: one pool, PDFs with their metadata beside them'
     expect(errors).toEqual([]);
   });
 
-  it.todo('the content backend addresses the PDFs where they already are, beside the sidecars (a `references/{id}.pdf` path template) and returns its own digest as `hash`: see the follow-up issue on the fs content backend');
+  it('the content backend reads the PDFs where they already are, beside the sidecars, and its own digest finds the duplicates', async () => {
+    await makePool();
+    await fs.writeFile(join(root, 'references/lee2021.pdf'), '%PDF-1.4 another paper');
+    await fs.writeFile(join(root, 'references/again.pdf'), PDF);
+    await fs.writeFile(join(root, 'references/again.json'), JSON.stringify({ ...REFERENCES.smith2019, sources: ['reports/d'] }));
+    const app = await polytag({
+      data: { seed: { records: [], spaces: { topics: { nodes: [], edges: [] }, sources: { nodes: [], edges: [] } } } },
+      spaces: { topics: { profile: 'polyhierarchy' }, sources: { profile: 'filesystem' } },
+      backend: {
+        name: 'bifurcated',
+        options: { metadata: { name: 'folder', options: { root, path: 'references/{id}.json' } }, content: { name: 'fs', options: { root, paths: { pdf: 'references/{id}.pdf' } } } },
+      },
+    });
+    const errors: Error[] = [];
+    const opened = await app.open(document.createElement('div'), {
+      env: { fs } as never,
+      codec: { grammar: 'sidecars', primary: 'topics', params: { tagsKey: 'topics', spaces: { sources: 'sources' } } },
+      onError: (e) => errors.push(e),
+    });
+    const byHash = new Map<string, string[]>();
+    for (const { id } of opened.toSeed().records) {
+      const { hash } = (await opened.content!.headContent!(String(id), 'pdf'))!;
+      byHash.set(hash!, [...(byHash.get(hash!) ?? []), String(id)]);
+    }
+    expect([...byHash.values()].filter((ids) => ids.length > 1).map((ids) => ids.sort())).toEqual([['again', 'smith2019']]);
+    // a paper fetched again replaces the file itself: no second copy, and the metadata half still reads
+    await opened.content!.setContent('lee2021', 'pdf', '%PDF-1.4 a better scan', { mimeType: 'application/pdf' });
+    expect(await fs.readFile(join(root, 'references/lee2021.pdf'), 'utf8')).toBe('%PDF-1.4 a better scan');
+    opened.model.dispatch('select', { ids: ['lee2021'] });
+    opened.model.dispatch('tag-new', { name: 'to-read' });
+    await opened.flush();
+    expect(JSON.parse(await fs.readFile(join(root, 'references/lee2021.json'), 'utf8')).topics.sort()).toEqual(['ml', 'to-read']);
+    expect((await fs.readdir(join(root, 'references'))).sort()).toEqual(['again.json', 'again.pdf', 'lee2021.json', 'lee2021.pdf', 'smith2019.json', 'smith2019.pdf']);
+    opened.destroy();
+    await opened.flush();
+    expect(errors).toEqual([]);
+  });
 
   it.todo("merge the duplicates' memberships into one record: needs `mergeItems` in a published @zodal/groups-collection (i2mint/zodal-groups#73 is done on main, not yet released)");
 });
