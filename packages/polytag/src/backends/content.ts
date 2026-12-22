@@ -333,8 +333,11 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
       if (!ref) throw new Error(`fs content backend: ${JSON.stringify(id)} field ${JSON.stringify(field)} disappeared while being written`);
       return ref;
     };
-    // The sidecars' whole folder is the store's own.
-    const files = paths && (await Promise.all([...Object.values(paths), `${SIDECARS}/${ID}`].map(async (path) => ({ path: await placed(fs.realpath && ((p) => fs.realpath!(p)), base, path), nested: true }))));
+    const written = Object.entries(paths ?? {}).flatMap(([field, path]) => [
+      { path, nested: true },
+      { path: `${SIDECARS}/${ID}/${fsSegment(field)}.json`, nested: false },
+    ]);
+    const files = paths && (await Promise.all(written.map(async ({ path, nested }) => ({ path: await placed(fs.realpath && ((p) => fs.realpath!(p)), base, path), nested }))));
     return {
       ...(files ? { files } : {}),
       async setContent(id, field, content, init = {}) {

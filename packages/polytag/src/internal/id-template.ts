@@ -23,8 +23,9 @@ export interface StoreFile {
   readonly listed?: boolean;
 }
 
-/** Is `path` in a hidden folder below `start` (the folders a template fixes before its id)? */
-export const inHidden = (path: string, start: string): boolean => path.slice(start.length).split('/').slice(0, -1).some((folder) => folder.startsWith('.'));
+/** The folders `path` goes through below `start` (the folders a template fixes before its id). */
+export const foldersBelow = (path: string, start: string): string[] => path.slice(start.length).split('/').slice(0, -1);
+export const isHidden = (name: string): boolean => name.startsWith('.');
 
 /** Whether two entries can name one file, on a disk that folds case (`x/{id}` with 'a.pdf', `x/{id}.pdf` with 'a'). */
 export const overlap = (one: StoreFile, other: StoreFile): boolean => {
@@ -38,7 +39,7 @@ export const overlap = (one: StoreFile, other: StoreFile): boolean => {
   /** Is `path` one of the files of an entry? */
   const holds = ({ nested, listed }: StoreFile, head: string, tail: string | undefined, path: string): boolean => {
     if (tail === undefined) return path === head;
-    if (listed && inHidden(path, head.slice(0, head.lastIndexOf('/') + 1))) return false;
+    if (listed && foldersBelow(path, head.slice(0, head.lastIndexOf('/') + 1)).some(isHidden)) return false;
     const id = path.slice(head.length, path.length - tail.length);
     return path.length > head.length + tail.length && path.startsWith(head) && path.endsWith(tail) && (nested === true || !id.includes('/'));
   };
@@ -69,23 +70,19 @@ export async function placed(realpath: ((path: string) => Promise<string>) | und
   const at = whole.lastIndexOf(ID);
   const cut = (at < 0 ? whole : whole.slice(0, at)).lastIndexOf('/') + 1;
   const rest = whole.slice(cut);
-  const missing: string[] = [];
   const rooted = /^(\/|[A-Za-z]:)/.test(whole);
   const folders = [...(rooted ? [] : ['.']), ...whole.slice(0, cut).split('/').filter((part, i) => (i === 0 && rooted) || (part !== '' && part !== '.'))];
-  for (; folders.length > 0; missing.unshift(folders.pop()!)) {
-    try {
-      const real = slashed(await realpath(folders.join('/') || '/')).replace(/\/$/, '');
-      const below: string[] = [];
-      for (const part of missing) {
-        if (part === '..' && below.length) below.pop();
-        else below.push(part);
-      }
-      return [real, ...below, rest].join('/');
-    } catch {
-      // not there yet, or not readable: try the folder above
-    }
+  // not there yet, or not readable: undefined
+  const named = (count: number): Promise<string | undefined> => realpath(folders.slice(0, count).join('/') || '/').then(slashed, () => undefined);
+  for (;;) {
+    let there = folders.length; // how many of the folders are there
+    let real = await named(there);
+    while (real === undefined && there > 1) real = await named(--there);
+    if (real === undefined) return whole;
+    const up = folders[there] === '..' ? -1 : folders.indexOf('..', there);
+    if (up < 0) return [real.replace(/\/$/, ''), ...folders.slice(there), rest].join('/');
+    folders.splice(up - 1, 2); // out of a missing folder again: what follows may be there, or a link
   }
-  return whole;
 }
 
 /** The names one file has: where `path` puts it and, when that is a link, the file it leads to. */

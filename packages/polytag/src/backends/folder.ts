@@ -17,7 +17,7 @@
  * `removed: 'delete'`: the save is refused. The exception is a file this store itself created since
  * it loaded, which may go again (an undo of "new item"). A stored folder the caller could not use is never
  * replaced (`replaceable: false`). Hidden folders, `node_modules` and symlinks are not walked, a save
- * with an item whose file would be in a hidden folder is refused, and
+ * with an item whose file would be in such a folder is refused (unless `path` or `also` starts there), and
  * nothing is written or deleted through a symlinked folder. Ids hold no `/` unless `nested: true`.
  * The root must exist, and is the caller's: pass only a trusted one.
  *
@@ -25,7 +25,7 @@
  */
 
 import { z } from 'zod';
-import { ID, inHidden, placed, template } from '../internal/id-template.js';
+import { ID, foldersBelow, isHidden, placed, template } from '../internal/id-template.js';
 import { safePath, foldPath } from '../internal/paths.js';
 import { BackendConflictError, BackendRefusedError, type BackendDescriptor, type FsLike } from './documents.js';
 
@@ -146,7 +146,8 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
     const matches = (path: string): boolean => safePath(path) && !ignored(path) && fitting(path).length > 0;
     // Only the folders the templates fix are walked, and (unless `nested`) only as deep as they go.
     const starts = [...new Set(templates.map((t) => t.start))].sort();
-    const roots = starts.filter((s) => !starts.some((other) => other !== s && s.startsWith(other)));
+    const skipped = (name: string): boolean => isHidden(name) || name === 'node_modules';
+    const roots = starts.filter((s) => !starts.some((other) => other !== s && s.startsWith(other) && !foldersBelow(s, other).some(skipped)));
     const deepest = Math.max(...templates.map((t) => t.depth));
     const absolute = (path: string): string => `${base}/${path}`;
 
@@ -176,7 +177,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
         for (const entry of entries) {
           const path = `${dir}${entry.name}`;
           if (entry.isDirectory()) {
-            if (!entry.name.startsWith('.') && entry.name !== 'node_modules' && !ignored(path) && (nested || path.split('/').length < deepest)) await walk(`${path}/`);
+            if (!skipped(entry.name) && !ignored(path) && (nested || path.split('/').length < deepest)) await walk(`${path}/`);
           } else if (entry.isFile() && matches(path)) {
             if (found.size >= maxFiles) throw new Error(`folder backend: more than ${maxFiles} files match ${all}`);
             found.add(path);
@@ -261,8 +262,8 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
         if (stray.length) {
           throw new Error(`folder backend: ${named(stray)}do not match ${all}; open with a codec that writes one file per item (grammar 'sidecars')`);
         }
-        const unlisted = entries.filter(([path]) => fitting(path).every(({ start }) => inHidden(path, start))).map(([path]) => path);
-        if (unlisted.length) throw new Error(`folder backend: ${named(unlisted)}would not be read back: hidden folders are not walked; use other ids`);
+        const unlisted = entries.filter(([path]) => fitting(path).every(({ start }) => foldersBelow(path, start).some(skipped))).map(([path]) => path);
+        if (unlisted.length) throw new Error(`folder backend: ${named(unlisted)}would not be read back: hidden folders and node_modules are not walked; use other ids, or a template that does not go through one`);
         const changed = entries.map(([path, content]) => ({ path, value: canonical(content), content })).filter(({ path, value }) => known.get(path)?.value !== value);
         const wanted = new Set(entries.map(([path]) => path));
         const gone = [...known.keys()].filter((path) => !wanted.has(path));

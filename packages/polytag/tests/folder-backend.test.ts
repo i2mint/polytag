@@ -46,18 +46,36 @@ describe('folder backend', () => {
     const store = await open({ path: '{id}.json', nested: true });
     await store.load();
     await expect(store.save({ '.meta/a/pdf.json': {} })).rejects.toThrow(/hidden folders/);
+    await expect(store.save({ 'node_modules/a.json': {} })).rejects.toThrow(/hidden folders/);
     await store.save({ 'x/.a.json': {} });
     expect(Object.keys((await store.load()) as object)).toEqual(['x/.a.json']);
     const named = await open({ path: '.items/{id}.json' });
     await named.load();
     await named.save({ '.items/a.json': {} });
     expect(Object.keys((await named.load()) as object)).toEqual(['.items/a.json']);
+    const inside = await open({ path: '{id}/.data/a.json' });
+    await expect(inside.save({ 'b/.data/a.json': {} })).rejects.toThrow(/a template that does not go through one/);
   });
 
-  it("does not claim the content store's sidecar folder in the same root", async () => {
+  it('reads the files of a further template in a hidden folder below another template', async () => {
+    const store = await open({ path: '{id}.json', also: ['.groups/{id}.json'] });
+    await store.load();
+    await store.save({ 'a.json': {}, '.groups/g.json': {} });
+    expect(Object.keys((await store.load()) as object)).toEqual(['.groups/g.json', 'a.json']);
+  });
+
+  it("shares a root with the content store's sidecars, unless one could be its file", async () => {
     const content = await createBackend(defaultContentBackends(), 'fs', { root, paths: { pdf: '{id}.pdf' } }, env);
-    const store = await open({ path: '{id}.json', nested: true });
-    expect(content.files!.some((one) => store.files!.some((other) => overlap(one, other)))).toBe(false);
+    const clashes = async (name: string, options: Record<string, unknown>) => {
+      const store = await createBackend(defaultBackends(), name, options, env);
+      return content.files!.some((one) => store.files!.some((other) => overlap(one, other)));
+    };
+    expect(await clashes('folder', { root, path: '{id}.json', nested: true })).toBe(false);
+    expect(await clashes('folder', { root, path: '.meta/{id}.json' })).toBe(false);
+    expect(await clashes('folder', { root, path: '.meta/{id}/pdf.json' })).toBe(true);
+    expect(await clashes('fs', { path: join(root, '.meta/index.json') })).toBe(false);
+    expect(await clashes('fs', { path: join(root, '.meta/a/tags.json') })).toBe(false);
+    expect(await clashes('fs', { path: join(root, '.meta/a/pdf.json') })).toBe(true);
   });
 
   it('takes the files of further templates into the same document', async () => {

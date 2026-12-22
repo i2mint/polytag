@@ -40,7 +40,7 @@ describe('overlap', () => {
 
 describe('placed', () => {
   const real = async (path: string): Promise<string> => {
-    const known: Record<string, string> = { '/': '/', '.': '/home/me', './data': '/home/me/data', '/link': '/disk/data', '/disk/data': '/disk/data' };
+    const known: Record<string, string> = { '/': '/', '/disk': '/disk', '/disk/data/in': '/far/off', '/disk/data/in/..': '/far', '/disk/data/in/../refs': '/far/refs', '.': '/home/me', './data': '/home/me/data', '/link': '/disk/data', '/disk/data': '/disk/data' };
     if (!(path in known)) throw Object.assign(new Error(path), { code: 'ENOENT' });
     return known[path]!;
   };
@@ -55,6 +55,9 @@ describe('placed', () => {
     // a folder that is not there, and out of it again
     ['/link/nope/..', '{id}.json', '/disk/data/{id}.json'],
     ['/link/a/b/../../refs', '{id}.json', '/disk/data/refs/{id}.json'],
+    // what follows may be there, and a link
+    ['/disk/data/nope/../in', '{id}.json', '/far/off/{id}.json'],
+    ['/disk/data/nope/../in/../refs', '{id}.json', '/far/refs/{id}.json'],
     ['/link/a/../b/../refs', 'x/{id}.json', '/disk/data/refs/x/{id}.json'],
   ])('%j, %j: %s', async (base, path, expected) => {
     expect(await placed(real, base, path)).toBe(expected);
