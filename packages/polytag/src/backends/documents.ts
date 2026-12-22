@@ -14,7 +14,7 @@
  */
 
 import { z } from 'zod';
-import { placed, type StoreFile } from '../internal/id-template.js';
+import { placedFile, type StoreFile } from '../internal/id-template.js';
 import { createRegistry, type Registry } from '../internal/registry.js';
 import { folderBackend } from './folder.js';
 
@@ -226,8 +226,7 @@ const fsBackend: BackendDescriptor<z.infer<typeof fsOptions>> = {
     // the text we last read or wrote: a write is refused if the file is no longer that (null: it was absent)
     let known: string | null | undefined;
     let counter = 0;
-    const cut = path.lastIndexOf('/');
-    const files = [{ path: await placed(fs.realpath && ((p) => fs.realpath!(p)), cut < 0 ? '.' : path.slice(0, cut), path.slice(cut + 1)) }];
+    const files = await placedFile(fs.realpath && ((p) => fs.realpath!(p)), path);
     return {
       conflicts: 'between-saves',
       files,

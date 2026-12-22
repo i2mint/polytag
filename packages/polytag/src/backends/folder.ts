@@ -7,7 +7,8 @@
  * `ignore` leaves out files and folders that match a template but are no item: a half-done
  * replacement some other program keeps beside the live one (`docs/*.r*-*`), a backup. They are not
  * read, written, removed or counted (nor reported: keep a pattern narrow), and a save with an item
- * whose file would be one is refused. A pattern starts at the root, case counts, and only `*` is special.
+ * whose file would be one is refused. The clash check of `bifurcated` does not look at them: content
+ * that only `ignore` keeps apart from these files is still refused. A pattern starts at the root, case counts, and only `*` is special.
  *
  * A save writes only the files whose content changed, key order aside (the others keep their bytes),
  * each beside itself and then renamed over. It checks every file it is about to change against what it last read
@@ -15,7 +16,8 @@
  * racing inside one save is not seen). A file the document no longer has is **not** deleted unless
  * `removed: 'delete'`: the save is refused. The exception is a file this store itself created since
  * it loaded, which may go again (an undo of "new item"). A stored folder the caller could not use is never
- * replaced (`replaceable: false`). Hidden folders, `node_modules` and symlinks are not walked, and
+ * replaced (`replaceable: false`). Hidden folders, `node_modules` and symlinks are not walked, a save
+ * with an item whose file would be in a hidden folder is refused, and
  * nothing is written or deleted through a symlinked folder. Ids hold no `/` unless `nested: true`.
  * The root must exist, and is the caller's: pass only a trusted one.
  *
@@ -23,7 +25,7 @@
  */
 
 import { z } from 'zod';
-import { ID, placed, template } from '../internal/id-template.js';
+import { ID, inHidden, placed, template } from '../internal/id-template.js';
 import { safePath, foldPath } from '../internal/paths.js';
 import { BackendConflictError, BackendRefusedError, type BackendDescriptor, type FsLike } from './documents.js';
 
@@ -139,10 +141,9 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
     });
     const all = [main, ...also].map((t) => JSON.stringify(t)).join(' or ');
     const ignored = (path: string): boolean => ignore.some((pattern) => ignoredBy(path, pattern));
-    const matches = (path: string): boolean =>
-      safePath(path) &&
-      !ignored(path) &&
-      templates.some(({ head, tail, depth }) => path.length > head.length + tail.length && path.startsWith(head) && path.endsWith(tail) && (nested || path.split('/').length === depth));
+    const fitting = (path: string) =>
+      templates.filter(({ head, tail, depth }) => path.length > head.length + tail.length && path.startsWith(head) && path.endsWith(tail) && (nested || path.split('/').length === depth));
+    const matches = (path: string): boolean => safePath(path) && !ignored(path) && fitting(path).length > 0;
     // Only the folders the templates fix are walked, and (unless `nested`) only as deep as they go.
     const starts = [...new Set(templates.map((t) => t.start))].sort();
     const roots = starts.filter((s) => !starts.some((other) => other !== s && s.startsWith(other)));
@@ -235,7 +236,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
       replaceable: false,
       refusesRemovals: removed === 'refuse',
       codecParams: { path: main, ...(also.length ? { also } : {}) },
-      files: await Promise.all([main, ...also].map(async (path) => ({ path: await placed((p) => fs.realpath(p), base, path), nested }))),
+      files: await Promise.all([main, ...also].map(async (path) => ({ path: await placed((p) => fs.realpath(p), base, path), nested, listed: true }))),
       load: async () => {
         const next = new Map<string, { text: string; value: string }>();
         const document: [string, unknown][] = [];
@@ -260,6 +261,8 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
         if (stray.length) {
           throw new Error(`folder backend: ${named(stray)}do not match ${all}; open with a codec that writes one file per item (grammar 'sidecars')`);
         }
+        const unlisted = entries.filter(([path]) => fitting(path).every(({ start }) => inHidden(path, start))).map(([path]) => path);
+        if (unlisted.length) throw new Error(`folder backend: ${named(unlisted)}would not be read back: hidden folders are not walked; use other ids`);
         const changed = entries.map(([path, content]) => ({ path, value: canonical(content), content })).filter(({ path, value }) => known.get(path)?.value !== value);
         const wanted = new Set(entries.map(([path]) => path));
         const gone = [...known.keys()].filter((path) => !wanted.has(path));

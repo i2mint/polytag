@@ -6,7 +6,8 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { BackendConflictError, createBackend, defaultBackends, listBackends, type BackendEnv } from '../src/backends/index.js';
+import { BackendConflictError, createBackend, defaultBackends, defaultContentBackends, listBackends, type BackendEnv } from '../src/backends/index.js';
+import { overlap } from '../src/internal/id-template.js';
 
 let root: string;
 const env = { fs } as unknown as BackendEnv;
@@ -39,6 +40,24 @@ describe('folder backend', () => {
     await put('other/meta.json', '{}');
     await fs.symlink(join(root, 'docs/a'), join(root, 'docs/link'));
     expect(await (await open()).load()).toEqual({ [A]: { tags: ['x'] } });
+  });
+
+  it('refuses to write where it would not read back: a hidden folder its templates do not name', async () => {
+    const store = await open({ path: '{id}.json', nested: true });
+    await store.load();
+    await expect(store.save({ '.meta/a/pdf.json': {} })).rejects.toThrow(/hidden folders/);
+    await store.save({ 'x/.a.json': {} });
+    expect(Object.keys((await store.load()) as object)).toEqual(['x/.a.json']);
+    const named = await open({ path: '.items/{id}.json' });
+    await named.load();
+    await named.save({ '.items/a.json': {} });
+    expect(Object.keys((await named.load()) as object)).toEqual(['.items/a.json']);
+  });
+
+  it("does not claim the content store's sidecar folder in the same root", async () => {
+    const content = await createBackend(defaultContentBackends(), 'fs', { root, paths: { pdf: '{id}.pdf' } }, env);
+    const store = await open({ path: '{id}.json', nested: true });
+    expect(content.files!.some((one) => store.files!.some((other) => overlap(one, other)))).toBe(false);
   });
 
   it('takes the files of further templates into the same document', async () => {

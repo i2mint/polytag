@@ -457,7 +457,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
       const store = await createBackend(openOptions.catalog ?? defaultBackends(), chosen.name, chosen.options, env);
       const content = contentConfig ? await createBackend(openOptions.contentCatalog ?? defaultContentBackends(), contentConfig.name, contentConfig.options, openOptions.env ?? defaultEnv(contentConfig.name)) : undefined;
       const [clash] = (content?.files ?? []).filter((file) => store.files?.some((other) => overlap(file, other)));
-      if (clash) throw new Error(`bifurcated: the content's path ${JSON.stringify(clash.path)} can be one of the metadata's files (${store.files!.map((f) => JSON.stringify(f.path)).join(', ')}): give it an ending of its own`);
+      if (clash) throw new Error(`bifurcated: the content's path ${JSON.stringify(clash.path)} can be one of the metadata's files (${store.files!.map((f) => JSON.stringify(f.path)).join(', ')}): give each an ending or a folder of its own`);
       const wanted = openOptions.space ?? (spaces.groups ? 'groups' : names[0]);
       const maxRecords = openOptions.maxRecords ?? 20_000;
       let seed = collection;

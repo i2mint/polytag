@@ -333,7 +333,8 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
       if (!ref) throw new Error(`fs content backend: ${JSON.stringify(id)} field ${JSON.stringify(field)} disappeared while being written`);
       return ref;
     };
-    const files = paths && (await Promise.all(Object.values(paths).map(async (path) => ({ path: await placed(fs.realpath && ((p) => fs.realpath!(p)), base, path), nested: true }))));
+    // The sidecars' whole folder is the store's own.
+    const files = paths && (await Promise.all([...Object.values(paths), `${SIDECARS}/${ID}`].map(async (path) => ({ path: await placed(fs.realpath && ((p) => fs.realpath!(p)), base, path), nested: true }))));
     return {
       ...(files ? { files } : {}),
       async setContent(id, field, content, init = {}) {
