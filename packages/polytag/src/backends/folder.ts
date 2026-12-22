@@ -23,6 +23,7 @@
  */
 
 import { z } from 'zod';
+import { ID, placed, template } from '../internal/id-template.js';
 import { safePath, foldPath } from '../internal/paths.js';
 import { BackendConflictError, BackendRefusedError, type BackendDescriptor, type FsLike } from './documents.js';
 
@@ -45,13 +46,6 @@ const isFolderFs = (fs: unknown): fs is FolderFsLike => {
   const f = fs as Record<string, unknown> | undefined;
   return !!f && ['readFile', 'writeFile', 'rename', 'readdir', 'mkdir', 'realpath', 'unlink'].every((m) => typeof f[m] === 'function');
 };
-
-const ID = '{id}';
-
-const template = z
-  .string()
-  .refine((p) => p.split(ID).length === 2, `path needs '${ID}' exactly once`)
-  .refine((p) => safePath(p.split(ID).join('x')), 'path must be relative, with no "..", "." or empty segment and no backslash');
 
 const ANY = '*';
 
@@ -241,6 +235,7 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
       replaceable: false,
       refusesRemovals: removed === 'refuse',
       codecParams: { path: main, ...(also.length ? { also } : {}) },
+      files: await Promise.all([main, ...also].map(async (path) => ({ path: await placed((p) => fs.realpath(p), base, path), nested }))),
       load: async () => {
         const next = new Map<string, { text: string; value: string }>();
         const document: [string, unknown][] = [];

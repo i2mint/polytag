@@ -11,6 +11,8 @@
 
 import type { ContentRef } from '@zodal/core';
 import { z } from 'zod';
+import { ID, overlap, placed, template, type StoreFile } from '../internal/id-template.js';
+import { foldPath, safePath } from '../internal/paths.js';
 import { createRegistry, type Registry } from '../internal/registry.js';
 import type { BackendDescriptor } from './documents.js';
 
@@ -24,7 +26,7 @@ export interface ContentWriteOptions {
   readonly cacheControl?: string;
   /** Write only when nothing is stored for this field; otherwise resolve with what is stored. */
   readonly ifAbsent?: boolean;
-  /** A content hash the caller already knows, recorded on the reference. */
+  /** A content hash the caller already knows, recorded on the reference (the `fs` store gives the SHA-256 in hex when there is none). */
   readonly hash?: string;
 }
 
@@ -41,6 +43,8 @@ export interface ContentStore {
   headContent?(id: string, field: string): Promise<ContentRef | null>;
   /** A directly fetchable address, or `null`. */
   getUrl?(id: string, field: string): Promise<string | null>;
+  /** The files it writes, where it was given them (`DocumentStore.files` is the metadata's). */
+  readonly files?: readonly StoreFile[];
 }
 
 /** A descriptor of a content backend. */
@@ -115,8 +119,12 @@ export interface FsBytesLike {
   /** Makes `to` another name of `from`, failing with `EEXIST` when `to` exists: the atomic "only if absent". */
   link(from: string, to: string): Promise<void>;
   unlink(path: string): Promise<void>;
-  /** The size of a file; rejects with `ENOENT` when it is not there. */
-  stat(path: string): Promise<{ readonly size: number }>;
+  /** The size of a file (and, where known, when it was written, its permissions and that it is a file); rejects with `ENOENT` when it is not there. */
+  stat(path: string): Promise<{ readonly size: number; readonly mtimeMs?: number; readonly mode?: number; isFile?(): boolean }>;
+  /** The folder's one real name, to see that the metadata's files are not in the way; without it paths are compared as written. */
+  realpath?(path: string): Promise<string>;
+  /** Keeps a replaced file's permissions; without it the new file has the default ones. */
+  chmod?(path: string, mode: number): Promise<void>;
 }
 
 const isBytesFs = (fs: unknown): fs is FsBytesLike => {
@@ -167,23 +175,48 @@ async function digestOf(data: Uint8Array): Promise<string> {
   return Array.from(sum, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** Where the `fs` store keeps its sidecars when it was given `paths`. */
+const SIDECARS = '.meta';
+const inSidecars = (path: string): boolean => foldPath(path).split('/')[0] === SIDECARS;
+/** How long after its content was written a sidecar may still be on its way. */
+const SIDECAR_WAIT_MS = 2_000;
+
 const fsContentOptions = z.strictObject({
   root: z.string().min(1).max(4096).refine((p) => !p.includes('\0'), 'root must not contain a NUL character'),
+  /**
+   * Where the files already are, per field: `{ pdf: 'references/{id}.pdf' }`. The id goes in as it
+   * is, so one that cannot be part of a path is refused, and so is a field with no template here;
+   * two ids that differ only in letter case are one file where the disk says so (macOS, Windows).
+   * A write puts a new file in the old one's place, with its permissions; a link becomes a file.
+   * Default: a folder per id and a file per field, both encoded so that any name fits.
+   */
+  paths: z
+    .record(z.string().min(1), template)
+    .refine((paths) => Object.keys(paths).length > 0, 'paths needs a field')
+    .refine((paths) => {
+      const all = Object.values(paths);
+      return !all.some((one, i) => all.slice(i + 1).some((other) => overlap({ path: one, nested: true }, { path: other, nested: true })));
+    }, 'two fields must not be able to share a file')
+    .refine((paths) => !Object.values(paths).some(inSidecars), `'${SIDECARS}' is where the sidecars go`)
+    .optional(),
   /** Answer `getUrl` with a `file:` URL (the root must be absolute). Default: `null`, the caller's choice. */
   fileUrls: z.boolean().optional(),
   /**
    * `headContent` reads the file and checks it against the digest its sidecar names, so a sidecar
-   * never speaks for another write's bytes (default `true`). `false` trusts the size alone: no read.
+   * never speaks for another write's bytes, and gives the digest as `hash` when no other was
+   * recorded, so equal files are found whoever wrote them (default `true`). `false` trusts the size
+   * alone, with no read: a file this store did not write then has no `hash`.
    */
   verifyContent: z.boolean().optional(),
 });
 
 const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
   name: 'fs',
-  label: 'A folder of files (Node; one file per record id and field, with a sidecar of what it is)',
+  label: 'A folder of files (Node; one file per record id and field, or where they already are, with a sidecar of what each is)',
   runtimes: ['node'],
   fields: [
     { name: 'root', label: 'Folder', type: 'string', required: true },
+    { name: 'paths', label: "Where each field's file is, with {id} once (default: a folder per id)", type: 'json', required: false },
     { name: 'fileUrls', label: 'Give file: URLs (the folder must be absolute)', type: 'boolean', required: false },
     { name: 'verifyContent', label: 'Check files against their recorded digest (reads each file; default on)', type: 'boolean', required: false },
   ],
@@ -193,16 +226,24 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
     if (!r.success) throw new Error(`fs: ${r.error.issues.map((i) => `${i.path.join('.') || '(options)'}: ${i.message}`).join('; ')}`);
     return r.data;
   },
-  create: async ({ root, fileUrls, verifyContent = true }, env) => {
+  create: async ({ root, paths, fileUrls, verifyContent = true }, env) => {
     const fs = env.fs;
     if (!isBytesFs(fs)) throw new Error('the fs content backend is not available here (no file system with mkdir, link, unlink and stat)');
     const base = root.replace(/[\\/]+$/, '');
-    const dirOf = (id: string) => `${base}/${fsSegment(id)}`;
-    const fileOf = (id: string, field: string) => `${dirOf(id)}/${fsSegment(field)}`;
-    const metaOf = (id: string, field: string) => `${dirOf(id)}/.meta/${fsSegment(field)}.json`;
-    const enoent = (e: unknown) => (e as { code?: string } | null)?.code === 'ENOENT';
+    const fileOf = (id: string, field: string): string => {
+      if (!paths) return `${base}/${fsSegment(id)}/${fsSegment(field)}`;
+      if (!Object.hasOwn(paths, field)) throw new Error(`fs content backend: no path for the field ${JSON.stringify(field)}: add it to 'paths' (${Object.keys(paths).map((f) => JSON.stringify(f)).join(', ')})`);
+      const path = paths[field]!.split(ID).join(id);
+      if (id === '' || !safePath(path) || inSidecars(path)) throw new Error(`fs content backend: the id ${JSON.stringify(id)} cannot be part of the path ${JSON.stringify(paths[field])}`);
+      return `${base}/${path}`;
+    };
+    // Hidden, so whatever else reads the folder (the `folder` backend) skips it, and no encoded id is it.
+    const metaOf = (id: string, field: string) => (paths ? `${base}/${SIDECARS}/${fsSegment(id)}/${fsSegment(field)}.json` : `${base}/${fsSegment(id)}/.meta/${fsSegment(field)}.json`);
+    const parentOf = (path: string) => path.slice(0, path.lastIndexOf('/'));
+    // ENOTDIR: a file is where a folder of the path would be.
+    const enoent = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as { code?: string } | null)?.code ?? '');
     let counter = 0;
-    const temp = (path: string) => `${path.slice(0, path.lastIndexOf('/'))}/.tmp-${Date.now().toString(36)}-${(counter++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const temp = (path: string) => `${parentOf(path)}/.tmp-${Date.now().toString(36)}-${(counter++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const bytesOf = async (content: unknown): Promise<Uint8Array> => {
       if (typeof content === 'string') return new TextEncoder().encode(content);
       if (content instanceof ArrayBuffer) return new Uint8Array(content);
@@ -225,6 +266,8 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
           await fs.unlink(tmp);
           return true;
         }
+        const mode = fs.chmod && (await fs.stat(path).catch(() => undefined))?.mode;
+        if (mode !== undefined) await fs.chmod!(tmp, mode & 0o777);
         await fs.rename(tmp, path);
         return true;
       } catch (error) {
@@ -237,7 +280,9 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
     const head = async (id: string, field: string): Promise<ContentRef | null> => {
       let size: number;
       try {
-        size = (await fs.stat(fileOf(id, field))).size;
+        const at = await fs.stat(fileOf(id, field));
+        if (at.isFile?.() === false) return null; // a folder of that name holds no content
+        size = at.size;
       } catch (error) {
         if (enoent(error)) return null;
         throw error;
@@ -253,24 +298,30 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
       // for these bytes: it counts only when it knows this size and, when it names a digest, these bytes.
       // A sidecar from before digests has the size only.
       let mine: Partial<ContentRef> = sidecar.size === size ? sidecar : {};
-      if (mine === sidecar && 'digest' in sidecar) {
-        const digest = (sidecar as { digest?: unknown }).digest;
-        if (typeof digest !== 'string') mine = {}; // a digest that is not a string cannot match anything
-        else if (verifyContent) {
-          try {
-            if ((await digestOf(await fs.readFile(fileOf(id, field)))) !== digest) mine = {};
-          } catch (error) {
-            if (enoent(error)) return null;
-            // a file too large to read whole (Node: ERR_FS_FILE_TOO_LARGE) keeps the size-only check
-            if ((error as { code?: string } | null)?.code !== 'ERR_FS_FILE_TOO_LARGE') throw error;
-          }
+      const named = 'digest' in mine ? (mine as { digest?: unknown }).digest : undefined;
+      if ('digest' in mine && typeof named !== 'string') mine = {}; // a digest that is not a string cannot match anything
+      let digest = 'digest' in mine ? (named as string) : undefined;
+      if (verifyContent) {
+        try {
+          const actual = await digestOf(await fs.readFile(fileOf(id, field)));
+          if (digest !== undefined && digest !== actual) mine = {};
+          digest = actual;
+        } catch (error) {
+          if (enoent(error)) return null;
+          // a file too large to read whole (Node: ERR_FS_FILE_TOO_LARGE) keeps the size-only check, and has no digest of ours
+          if ((error as { code?: string } | null)?.code !== 'ERR_FS_FILE_TOO_LARGE') throw error;
+          digest = undefined;
         }
       }
-      return { _tag: 'ContentRef', itemId: id, field, ...(mine.mimeType ? { mimeType: mine.mimeType } : {}), size, ...(mine.hash ? { hash: mine.hash } : {}) };
+      const hash = mine.hash || digest;
+      return { _tag: 'ContentRef', itemId: id, field, ...(mine.mimeType ? { mimeType: mine.mimeType } : {}), size, ...(hash ? { hash } : {}) };
     };
-    /** After losing an `ifAbsent` race: the winner's sidecar follows its content, so give it a moment. */
+    /** After losing an `ifAbsent` race: the winner's sidecar follows its content, so give it a moment. A file that was there before has none to wait for. */
     const settledHead = async (id: string, field: string): Promise<ContentRef> => {
-      for (let attempt = 0; attempt < 20; attempt++) {
+      const at = await fs.stat(fileOf(id, field)).catch(() => undefined);
+      if (at?.isFile?.() === false) throw new Error(`fs content backend: a folder is where the file of ${JSON.stringify(id)}, field ${JSON.stringify(field)}, would be`);
+      const attempts = at?.mtimeMs !== undefined && Math.abs(Date.now() - at.mtimeMs) > SIDECAR_WAIT_MS ? 0 : 20;
+      for (let attempt = 0; attempt < attempts; attempt++) {
         try {
           await fs.stat(metaOf(id, field));
           break;
@@ -282,16 +333,18 @@ const fsContent: ContentBackendDescriptor<z.infer<typeof fsContentOptions>> = {
       if (!ref) throw new Error(`fs content backend: ${JSON.stringify(id)} field ${JSON.stringify(field)} disappeared while being written`);
       return ref;
     };
+    const files = paths && (await Promise.all(Object.values(paths).map(async (path) => ({ path: await placed(fs.realpath && ((p) => fs.realpath!(p)), base, path), nested: true }))));
     return {
+      ...(files ? { files } : {}),
       async setContent(id, field, content, init = {}) {
         const data = await bytesOf(content);
-        await fs.mkdir(`${dirOf(id)}/.meta`, { recursive: true });
+        for (const path of [fileOf(id, field), metaOf(id, field)]) await fs.mkdir(parentOf(path), { recursive: true });
         const mimeType = init.mimeType ?? (typeof Blob !== 'undefined' && content instanceof Blob && content.type ? content.type : typeof content === 'string' ? 'text/plain' : undefined);
         const digest = await digestOf(data); // before the first write: a failure leaves nothing half done
         const wrote = await putFile(fileOf(id, field), data, init.ifAbsent === true);
         if (!wrote) return settledHead(id, field); // there already: what is stored stays
         await putFile(metaOf(id, field), JSON.stringify({ size: data.byteLength, digest, ...(mimeType ? { mimeType } : {}), ...(init.hash ? { hash: init.hash } : {}) }), false);
-        return { _tag: 'ContentRef', itemId: id, field, ...(mimeType ? { mimeType } : {}), size: data.byteLength, ...(init.hash ? { hash: init.hash } : {}) };
+        return { _tag: 'ContentRef', itemId: id, field, ...(mimeType ? { mimeType } : {}), size: data.byteLength, hash: init.hash || digest };
       },
       async getContent(id, field) {
         try {

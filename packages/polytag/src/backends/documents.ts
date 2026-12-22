@@ -14,6 +14,7 @@
  */
 
 import { z } from 'zod';
+import { placed, type StoreFile } from '../internal/id-template.js';
 import { createRegistry, type Registry } from '../internal/registry.js';
 import { folderBackend } from './folder.js';
 
@@ -59,6 +60,8 @@ export interface FsLike {
   rename(from: string, to: string): Promise<void>;
   /** Optional: removes the temp file of a write that failed (`fs.promises` has it). */
   unlink?(path: string): Promise<void>;
+  /** Optional: a folder's one real name, so two spellings of one folder are seen as one (`fs.promises` has it). */
+  realpath?(path: string): Promise<string>;
 }
 
 /** What a backend may use of the world it runs in. */
@@ -92,6 +95,11 @@ export interface DocumentStore {
   readonly codecParams?: Readonly<Record<string, unknown>>;
   /** `false`: a stored document the caller cannot use is never saved over (many files, not one document). */
   readonly replaceable?: boolean;
+  /**
+   * The files it reads and writes: a content store that could write one of them is refused beside it.
+   * Absent: not said.
+   */
+  readonly files?: readonly StoreFile[];
   /** `true`: a save that would remove something stored is refused, so the view does not offer to. */
   readonly refusesRemovals?: boolean;
 }
@@ -218,8 +226,11 @@ const fsBackend: BackendDescriptor<z.infer<typeof fsOptions>> = {
     // the text we last read or wrote: a write is refused if the file is no longer that (null: it was absent)
     let known: string | null | undefined;
     let counter = 0;
+    const cut = path.lastIndexOf('/');
+    const files = [{ path: await placed(fs.realpath && ((p) => fs.realpath!(p)), cut < 0 ? '.' : path.slice(0, cut), path.slice(cut + 1)) }];
     return {
       conflicts: 'between-saves',
+      files,
       load: async () => {
         const raw = await read();
         known = raw;
