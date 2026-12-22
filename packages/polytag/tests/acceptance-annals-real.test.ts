@@ -54,8 +54,7 @@ const open = async (extra: Record<string, unknown> = {}) => {
   const errors: Error[] = [];
   const opened = await app.open(document.createElement('div'), {
     env: { fs } as never,
-    // annals' meta files carry their own `id`: `writeId` keeps it on a write (the default drops it, see the todo)
-    codec: { grammar: 'sidecars', primary: 'tags', params: { writeId: true, members: { path: 'groups/{id}.json', key: 'docs' }, ...extra } },
+    codec: { grammar: 'sidecars', primary: 'tags', params: { members: { path: 'groups/{id}.json', key: 'docs' }, ...extra } },
     onError: (e) => errors.push(e),
   });
   return { opened, errors };
@@ -110,10 +109,9 @@ describe("annals' own layout (#7): plain files, no index, read where they lie", 
     for (const id of [IDS.bread, IDS.untagged]) {
       const was = JSON.parse(before[`docs/${id}/meta.json`]!) as Meta;
       const now = JSON.parse(after[`docs/${id}/meta.json`]!) as Meta;
-      expect(now).toEqual({ ...was, tags: [...was.tags, 'urgent'].sort() }); // `source` (an object), `sizes`, `files`... verbatim
+      expect(now).toEqual({ ...was, tags: [...was.tags, 'urgent'].sort() }); // its own `id` (#107), `source` (an object), `sizes`, `files`... verbatim
     }
   });
 
   it.todo('a pending replacement folder (docs/<id>.r<stamp>-<hex>/, travelling through the outbox) does not stop the store from opening: i2mint/polytag#109');
-  it.todo("a meta file that carries its own `id` keeps it on a write without `writeId: true` (the default drops it from every file when all of them carry it, and annals' store reads `meta['id']`): i2mint/polytag#107");
 });

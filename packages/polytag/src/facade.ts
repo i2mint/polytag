@@ -486,7 +486,7 @@ export async function polytag(config: PolytagConfig): Promise<PolytagApp> {
         const plain = (n: SnapshotNode): SnapshotNode => (typeof n.label === 'string' && (n.label.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') === n.id || n.label.trim().toLowerCase().replace(/\s+/g, '-') === n.id) ? omitLabel(n) : n);
         const items = new Set(seed.records.map((r) => r.id)); // an item's label is its own, whatever it says
         const space: SpaceSnapshot = { nodes: parts.space.nodes.map((n) => (items.has(n.id) ? n : plain(n))), edges: parts.space.edges };
-        const params = { ...(readParams ?? {}), ...codec.params, ...store.codecParams };
+        const params = readParams ?? { ...codec.params, ...store.codecParams }; // the read had both
         return writeText(space, { format: 'json', grammar: codec.grammar, ...(Object.keys(params).length ? { params } : {}), spaces: parts.spaces });
       };
       const lost = (loss: LossReport): string => loss.losses.filter((l) => l.severity !== 'encode').map((l) => `${l.count} (${l.kind})`).join(', ');

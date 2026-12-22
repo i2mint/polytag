@@ -94,6 +94,31 @@ describe('app.open over item files and group files', () => {
   });
 });
 
+describe('app.open over files that carry their own id (#107)', () => {
+  it.each([['no param', {}], ['writeId: undefined', { writeId: undefined }]])('keeps it in the file changed, and leaves the others (%s)', async (_what, params) => {
+    root = await fs.mkdtemp(join(tmpdir(), 'polytag-open-'));
+    await fs.mkdir(join(root, 'groups'));
+    const files = { 'a.json': { uid: 'a', tags: ['x'] }, 'b.json': { uid: 'b', tags: [] }, 'groups/g.json': { members: ['a'] } };
+    for (const [path, value] of Object.entries(files)) await fs.writeFile(join(root, path), JSON.stringify(value));
+    const app = await polytag({ data: { seed: { records: [], spaces: { tags: { nodes: [], edges: [] } } } }, backend: { name: 'folder', options: { root, also: ['groups/{id}.json'] } } });
+    const errors: Error[] = [];
+    const opened = await app.open(document.createElement('div'), {
+      env: { fs } as never,
+      codec: { grammar: 'sidecars', primary: 'tags', params: { idKey: 'uid', members: { path: 'groups/{id}.json' }, ...params } },
+      onError: (e) => errors.push(e),
+    });
+    expect(opened.readOnly).toBe(false);
+    opened.model.dispatch('select', { ids: ['a'] });
+    opened.model.dispatch('tag-new', { name: 'urgent' });
+    await opened.flush();
+    opened.destroy();
+    await opened.flush();
+    expect(errors).toEqual([]);
+    expect(JSON.parse(await fs.readFile(join(root, 'a.json'), 'utf8'))).toEqual({ uid: 'a', tags: ['x', 'urgent'] });
+    expect(await fs.readFile(join(root, 'b.json'), 'utf8')).toBe('{"uid":"b","tags":[]}');
+  });
+});
+
 describe('app.open after a conflict, and over a layout it cannot write back', () => {
   const start = async (files: Record<string, string>) => {
     root = await fs.mkdtemp(join(tmpdir(), 'polytag-open-'));

@@ -66,6 +66,7 @@ export interface ReadResult extends ParseResult {
   readonly ok: boolean;
   readonly format?: string;
   readonly grammar?: string;
+  /** The params it was read with, and those the text settled: pass them back to `writeText`. */
   readonly params?: Readonly<Record<string, unknown>>;
   /** The format options that reproduce this text's dialect (a CSV delimiter, a YAML version): pass them back to `writeText`. */
   readonly formatOptions?: Readonly<Record<string, unknown>>;
@@ -176,7 +177,7 @@ export async function readText(text: string, options: ReadOptions = {}): Promise
     ok: !diagnostics.some((d) => d.severity === 'error'),
     format: format.id,
     grammar: grammar.id,
-    params,
+    params: { ...params, ...result.settled },
     ...(dialect ? { formatOptions: dialect } : {}),
     detection,
   };
@@ -364,9 +365,11 @@ export async function roundTrip(space: SpaceSnapshot, options: WriteOptions): Pr
  * `writeText` to see it).
  */
 export function grammarCodec<P extends object>(grammar: GrammarCodec<P>, params?: Partial<P>, ctx: SerialiseContext = {}): Codec<unknown, ParseResult> {
+  // What the input settled fills in for what this codec leaves out, never over what it says.
+  const given = Object.fromEntries(Object.entries(params ?? {}).filter(([, v]) => v !== undefined));
   return {
     decode: (value) => grammar.parse(value, params),
-    encode: (result) => grammar.serialise(result.space, params, { ...ctx, ...(result.spaces ? { spaces: result.spaces } : {}) }).output,
+    encode: (result) => grammar.serialise(result.space, { ...result.settled, ...given } as Partial<P>, { ...ctx, ...(result.spaces ? { spaces: result.spaces } : {}) }).output,
   };
 }
 
