@@ -63,7 +63,7 @@ describe('folder backend', () => {
     expect(await get(pending)).toBe('{"n":2}');
     expect(await get('docs/draft-x/meta.json')).toBe('{}');
     // an item that would be hidden at the next load is refused, not lost
-    await expect(store.save({ [B]: { n: 3 }, 'docs/draft-y/meta.json': {} })).rejects.toThrow(/match ignore/);
+    await expect(store.save({ [B]: { n: 3 }, 'docs/draft-y/meta.json': {} })).rejects.toThrow(/docs\/draft-y.*'ignore' names them/);
   });
 
   it('matches `ignore` segment by segment, a folder with everything in it', async () => {
@@ -77,7 +77,7 @@ describe('folder backend', () => {
     expect(await left('a*')).toEqual(files.slice().sort()); // from the root, not anywhere
     expect(await left('docs/*/meta.json')).toEqual([]);
     expect(await left('*')).toEqual([]);
-    for (const bad of ['', '/docs', '../x', 'docs//a', 'docs/']) await expect(open({ ignore: [bad] })).rejects.toThrow(/ignore/);
+    for (const bad of ['', '/docs', '../x', 'docs//a', 'docs/', '**/meta.json']) await expect(open({ ignore: [bad] })).rejects.toThrow(/ignore/);
   });
 
   it('has nothing to load in an empty folder, and says so when the folder is not there', async () => {

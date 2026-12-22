@@ -6,7 +6,8 @@
  * further templates whose files are part of the same document (`groups/{id}.json`, one per group).
  * `ignore` leaves out files and folders that match a template but are no item: a half-done
  * replacement some other program keeps beside the live one (`docs/*.r*-*`), a backup. They are not
- * read, written, removed or counted, and an item whose file would be one is not saved.
+ * read, written, removed or counted (nor reported: keep a pattern narrow), and a save with an item
+ * whose file would be one is refused. A pattern starts at the root, case counts, and only `*` is special.
  *
  * A save writes only the files whose content changed, key order aside (the others keep their bytes),
  * each beside itself and then renamed over. It checks every file it is about to change against what it last read
@@ -57,7 +58,8 @@ const ANY = '*';
 const ignorePattern = z
   .string()
   .max(1024)
-  .refine((p) => safePath(p.split(ANY).join('x')), "ignore patterns are relative paths ('*' is any text but '/'), with no \"..\", \".\" or empty segment and no backslash");
+  .refine((p) => safePath(p.split(ANY).join('x')), "ignore patterns are relative paths ('*' is any text but '/'), with no \"..\", \".\" or empty segment and no backslash")
+  .refine((p) => !p.includes(ANY + ANY), "ignore patterns have no '**': '*' stays inside one path segment");
 
 /** Does one path segment match one pattern segment, where `*` is any run of characters? */
 const segmentMatches = (segment: string, pattern: string): boolean => {
@@ -256,9 +258,12 @@ export const folderBackend: BackendDescriptor<z.infer<typeof folderOptions>> = {
       save: async (document) => {
         if (typeof document !== 'object' || document === null || Array.isArray(document)) throw new Error('folder backend: the document must be a map of file path → content');
         const entries = Object.entries(document);
+        const named = (paths: string[]) => `${paths.slice(0, 3).map((p) => JSON.stringify(p)).join(', ')} ${paths.length > 3 ? `and ${paths.length - 3} more ` : ''}`;
+        const hidden = entries.filter(([path]) => ignored(path)).map(([path]) => path);
+        if (hidden.length) throw new Error(`folder backend: ${named(hidden)}would not be read back: 'ignore' names them (${ignore.map((p) => JSON.stringify(p)).join(', ')}); use other ids or a narrower pattern`);
         const stray = entries.filter(([path]) => !matches(path)).map(([path]) => path);
         if (stray.length) {
-          throw new Error(`folder backend: ${stray.slice(0, 3).map((p) => JSON.stringify(p)).join(', ')} ${stray.length > 3 ? `and ${stray.length - 3} more ` : ''}do not match ${all}${ignore.length ? ', or match ignore' : ''}; open with a codec that writes one file per item (grammar 'sidecars')`);
+          throw new Error(`folder backend: ${named(stray)}do not match ${all}; open with a codec that writes one file per item (grammar 'sidecars')`);
         }
         const changed = entries.map(([path, content]) => ({ path, value: canonical(content), content })).filter(({ path, value }) => known.get(path)?.value !== value);
         const wanted = new Set(entries.map(([path]) => path));
