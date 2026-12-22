@@ -137,6 +137,9 @@ describe('sidecars: ids in some files only, one of them not its path\'s (#113)',
     const files = { 'a.json': { id: 'zz', tags: [] }, 'b.json': { tags: [] } };
     const read = await readText(JSON.stringify(files), { format: 'json', grammar: 'sidecars' });
     expect(read.diagnostics.map((d) => d.message)).toEqual([expect.stringContaining('differs'), expect.stringContaining("not every 'id' is its path's id")]);
+    // the note is on the file that differs, not on the first that carries an id
+    const later = await readText(JSON.stringify({ 'a.json': { id: 'a', tags: [] }, 'b.json': { id: 'zz', tags: [] }, 'c.json': { tags: [] } }), { format: 'json', grammar: 'sidecars' });
+    expect(later.diagnostics.map((d) => d.path)).toEqual(['/b.json', '/b.json']);
     // neither value clears the first warning, so neither is offered as the way to
     for (const writeId of [true, false]) {
       const set = await readText(JSON.stringify(files), { format: 'json', grammar: 'sidecars', params: { writeId } });
