@@ -55,7 +55,7 @@ export const sidecarsParams = z
     idKey: z.string().min(1).default('id'),
     /**
      * Write the id into each file too. Left out, the files decide: when every one of them carries
-     * the id of its path, a read settles it as `true` (`ParseResult.params`); a write that follows no
+     * the id of its path, a read settles it as `true` (`ParseResult.settled`); a write that follows no
      * read leaves the id to the path. `false` removes it from files that carry it.
      */
     writeId: z.boolean().optional(),
@@ -324,7 +324,7 @@ export const sidecars = defineGrammar<SidecarsParams>({
       };
     }
     const matched: { path: string; record: Record<string, unknown> }[] = [];
-    const carrying: { path: string; same: boolean }[] = []; // the files with an id inside, and whether it is the path's
+    const carrying: { path: string; id: string; inside: unknown }[] = []; // the files with an id inside
     const residue: { path: string; value: unknown }[] = [];
     const diagnostics: Diagnostic[] = [];
     const note = (path: string, message: string, id?: string, code: Diagnostic['code'] = 'shape'): void => {
@@ -352,14 +352,18 @@ export const sidecars = defineGrammar<SidecarsParams>({
         continue;
       }
       const inside = own(value, p.idKey);
-      const same = String(inside) === id;
-      if (inside !== undefined) carrying.push({ path, same });
-      if (inside !== undefined && !same) note(path, `its '${p.idKey}' (${String(inside)}) differs from the path's id; the path's is used`, id);
-      else if (inside !== undefined && typeof inside !== 'string' && p.writeId !== false) note(path, `its '${p.idKey}' (${String(inside)}) is not a string; it would be written as one`, id, 'coerced-scalar');
+      if (inside !== undefined) carrying.push({ path, id, inside });
+      if (inside !== undefined && String(inside) !== id) note(path, `its '${p.idKey}' (${String(inside)}) differs from the path's id; the path's is used`, id);
       matched.push({ path, record: Object.fromEntries([[p.idKey, id], ...Object.entries(value).filter(([k]) => k !== p.idKey)]) });
     }
-    const keepsId = p.writeId === undefined && carrying.length > 0 && carrying.length === matched.length && carrying.every((c) => c.same);
-    if (p.writeId === undefined && carrying.length && carrying.length < matched.length) {
+    // Left open, the files decide: an id every one of them carries, equal to its path's, is written back.
+    const undecided = p.writeId === undefined && carrying.length > 0;
+    const keepsId = undecided && carrying.length === matched.length && carrying.every((c) => String(c.inside) === c.id);
+    if (keepsId) {
+      for (const { path, id, inside } of carrying) if (typeof inside !== 'string') note(path, `its '${p.idKey}' (${String(inside)}) is not a string: writing would make it one (set writeId: true to agree)`, id, 'coerced-scalar');
+    } else if (undecided && carrying.length === matched.length) {
+      note(carrying[0]!.path, `not every '${p.idKey}' is its path's id: writing would remove them all (set writeId: true to write the path's into every file, false to agree)`);
+    } else if (undecided) {
       note(carrying[0]!.path, `only some files carry '${p.idKey}': writing would remove it from them (set writeId: true to add it to all, false to agree)`);
     }
     const read = tagsArray.parse(
@@ -376,7 +380,7 @@ export const sidecars = defineGrammar<SidecarsParams>({
     }
     return {
       ...read,
-      ...(keepsId ? { params: { writeId: true } } : {}),
+      ...(keepsId ? { settled: { writeId: true } } : {}),
       ...(groups ? { spaces: { ...read.spaces, [p.members!.space]: groups.space } } : {}),
       residue: [...residue, ...read.residue.map((r) => ({ ...r, path: fromList(r.path) })), ...(groups?.residue ?? [])],
       diagnostics: [

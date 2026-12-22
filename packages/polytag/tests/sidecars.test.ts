@@ -175,9 +175,9 @@ describe('sidecars: ids in every file (#107)', () => {
     expect((await again(files, { ...params, writeId: undefined })).output).toEqual(files);
   });
 
-  it('settles nothing when one differs from its path (a warning says so)', async () => {
+  it('settles nothing when one differs from its path, and says what a write would do', async () => {
     const { read } = await again({ ...files, 'docs/c/meta.json': { id: 'z', tags: [] } });
-    expect(read.diagnostics.map((d) => d.message)).toEqual([expect.stringContaining('differs')]);
+    expect(read.diagnostics.map((d) => d.message)).toEqual([expect.stringContaining('differs'), expect.stringContaining('would remove them all')]);
     expect(read.params).not.toHaveProperty('writeId');
   });
 
@@ -185,11 +185,22 @@ describe('sidecars: ids in every file (#107)', () => {
     const numbered = { 'docs/1/meta.json': { id: 1, tags: [] } };
     const { read } = await again(numbered);
     expect(read.diagnostics).toMatchObject([{ severity: 'warning', code: 'coerced-scalar', ids: ['1'] }]);
-    expect((await again(numbered, { ...params, writeId: false })).read.diagnostics).toEqual([]);
+    // told to write it or to drop it, there is nothing to ask
+    for (const writeId of [true, false]) expect((await again(numbered, { ...params, writeId })).read.diagnostics).toEqual([]);
+    // and nothing is said of an id that would not be written
+    const mixed = await again({ ...numbered, 'docs/2/meta.json': { id: 'z', tags: [] } });
+    expect(mixed.read.diagnostics.map((d) => d.code)).not.toContain('coerced-scalar');
   });
 
   it('keeps them through a codec, decode then encode', async () => {
     const codec = grammarCodec(sidecars, params);
     expect(codec.encode(codec.decode(files))).toEqual(files);
+    const dropping = grammarCodec(sidecars, { ...params, writeId: false });
+    expect(dropping.encode(codec.decode(files))).toEqual({ 'docs/a/meta.json': { tags: ['x'] }, 'docs/b/meta.json': { tags: [] } });
+  });
+
+  it('a codec writes a read made with other params its own way', async () => {
+    const { read } = await again(files);
+    expect(Object.keys(grammarCodec(sidecars, { path: 'items/{id}.json' }).encode(read) as object)).toEqual(['items/a.json', 'items/b.json']);
   });
 });

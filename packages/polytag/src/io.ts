@@ -177,7 +177,7 @@ export async function readText(text: string, options: ReadOptions = {}): Promise
     ok: !diagnostics.some((d) => d.severity === 'error'),
     format: format.id,
     grammar: grammar.id,
-    params: { ...params, ...result.params },
+    params: { ...params, ...result.settled },
     ...(dialect ? { formatOptions: dialect } : {}),
     detection,
   };
@@ -365,9 +365,11 @@ export async function roundTrip(space: SpaceSnapshot, options: WriteOptions): Pr
  * `writeText` to see it).
  */
 export function grammarCodec<P extends object>(grammar: GrammarCodec<P>, params?: Partial<P>, ctx: SerialiseContext = {}): Codec<unknown, ParseResult> {
+  // What the input settled fills in for what this codec leaves out, never over what it says.
+  const given = Object.fromEntries(Object.entries(params ?? {}).filter(([, v]) => v !== undefined));
   return {
     decode: (value) => grammar.parse(value, params),
-    encode: (result) => grammar.serialise(result.space, { ...params, ...result.params } as Partial<P>, { ...ctx, ...(result.spaces ? { spaces: result.spaces } : {}) }).output,
+    encode: (result) => grammar.serialise(result.space, { ...result.settled, ...given } as Partial<P>, { ...ctx, ...(result.spaces ? { spaces: result.spaces } : {}) }).output,
   };
 }
 
