@@ -183,3 +183,48 @@ describe('groupsNavigator: review regressions', () => {
     expect(errors.length).toBe(1);
   });
 });
+
+describe('groupsNavigator: the tree keeps its view state (i2mint/polytag#74)', () => {
+  const treeRow = (el: Element, id: string) => el.querySelector(`[data-groups-navigator] [data-node-id="${id}"]`) as HTMLElement | null;
+  const selected = (el: Element) => [...el.querySelectorAll('[data-groups-navigator] [aria-selected="true"]')].map((n) => n.getAttribute('data-node-id'));
+
+  it('a scope set from elsewhere opens the path to it and highlights it', () => {
+    const { el, model } = mount(groupsNavigator({ surface: 'tree' }));
+    expect(treeRow(el, 'red')).toBeNull(); // closed to the top level
+    model.dispatch('set-scope', { scope: { kind: 'group', group: 'red' } });
+    expect(treeRow(el, 'red')).not.toBeNull();
+    expect(selected(el)).toEqual(['red']);
+    expect(model.state().scope).toEqual({ kind: 'group', group: 'red' });
+  });
+
+  it('what the user opened survives a rebuild of the groups (a new group), and so does the highlight', () => {
+    const { el, model } = mount(groupsNavigator({ surface: 'tree' }));
+    treeRow(el, 'food')!.click(); // select: the tree opens it through the twisty
+    (treeRow(el, 'food')!.querySelector('.zg-twisty') as HTMLElement).click();
+    expect(treeRow(el, 'fruit')).not.toBeNull();
+    const before = el.querySelector('.zg-tree');
+    model.dispatch('select', { ids: ['i3'] });
+    model.dispatch('tag-new', { name: 'Urgent' });
+    expect(el.querySelector('.zg-tree')).not.toBe(before); // the tree was mounted again
+    expect(treeRow(el, 'fruit')).not.toBeNull(); // still open
+    expect(selected(el)).toEqual(['food']);
+  });
+
+  it('a scope set from elsewhere does not collapse what is open, and All clears the highlight', () => {
+    const { el, model } = mount(groupsNavigator({ surface: 'tree' }));
+    (treeRow(el, 'food')!.querySelector('.zg-twisty') as HTMLElement).click();
+    model.dispatch('set-scope', { scope: { kind: 'group', group: 'red' } });
+    expect(treeRow(el, 'veg')).not.toBeNull(); // opened by the user, still open
+    expect(selected(el)).toEqual(['red']);
+    model.dispatch('set-scope', { scope: { kind: 'all' } });
+    expect(selected(el)).toEqual([]);
+  });
+
+  it('the tab stop and keyboard focus stay in the tree across a rebuild', () => {
+    const { el, model } = mount(groupsNavigator({ surface: 'tree' }));
+    treeRow(el, 'food')!.focus();
+    model.dispatch('select', { ids: ['i3'] });
+    model.dispatch('tag-new', { name: 'Urgent' });
+    expect(el.querySelector('[data-groups-navigator]')!.contains(document.activeElement)).toBe(true);
+  });
+});

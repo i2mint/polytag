@@ -131,7 +131,7 @@
     "@zodal/store": "^0.2.0",
     "zod": "^4.0.0",
     "@zodal/groups-ui": "^0.2.0",
-    "@zodal/groups-ui-vanilla": "^0.2.0"
+    "@zodal/groups-ui-vanilla": "^0.3.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
@@ -140,7 +140,7 @@
     "@zodal/groups-collection": "^0.1.0",
     "@zodal/groups-core": "^0.2.0",
     "@zodal/groups-ui": "^0.2.0",
-    "@zodal/groups-ui-vanilla": "^0.2.0",
+    "@zodal/groups-ui-vanilla": "^0.3.0",
     "@zodal/store": "^0.2.0",
     "jsdom": "29.1.1",
     "tsup": "^8.0.0",
